@@ -806,7 +806,8 @@ export class FakeComms {
  * A result ends the turn (an error result is at rest but not complete), unless background tasks run on: then neither
  * flag is set, and the list emptying leaves them as they are (the next result sets them). A list that names a running
  * task clears both, as anything the CLI does within a turn does, and so does any word from a task (`system/task_*`,
- * an ambient one's too); other messages leave the flags alone.
+ * an ambient one's too). A queued command cancelled while the CLI is idle (`command_lifecycle` with `idle`, 2.1.334)
+ * brings the channel to rest unless background tasks run; other messages leave the flags alone.
  */
 function noteTurnState(channel: FakeChannel, message: Message): void {
   const fromTask = message.type === "system" && typeof message.subtype === "string" && message.subtype.startsWith("task_");
@@ -820,6 +821,9 @@ function noteTurnState(channel: FakeChannel, message: Message): void {
   } else if (message.type === "result") {
     channel.atRest = channel.runningBackgroundTasks === 0;
     channel.turnComplete = message.is_error !== true && channel.runningBackgroundTasks === 0;
+  } else if (message.type === "command_lifecycle" && message.idle === true) {
+    // 2.1.334: a queued command cancelled while no turn runs; at rest if nothing else holds it (no queue here).
+    channel.atRest = channel.atRest || channel.runningBackgroundTasks === 0;
   } else if (message.type === "user" || message.type === "assistant" || message.type === "stream_event" || (message.type === "system" && message.subtype === "init") || fromTask) {
     channel.atRest = false;
     channel.turnComplete = false;

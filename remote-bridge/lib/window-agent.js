@@ -934,6 +934,10 @@ class WindowAgent extends EventEmitter {
       this._turnEnded(comms, channelId, sessionId, sdk);
     } else if (sdk.type === 'system' && sdk.subtype === 'background_tasks_changed') {
       this._noteTasks(comms, channelId, sdk.tasks); // a result reads it (_settle)
+    } else if (sdk.type === 'command_lifecycle' && sdk.idle === true) {
+      // 2.1.334: a queued command cancelled while no turn runs (taken back, say) can bring the host to rest with no
+      // result after it; the host has updated `atRest` before it forwards this.
+      this._settle(comms, channelId, sessionId);
     } else if (sdk.type === 'system' && sdk.subtype === 'session_title_changed') {
       this._changed();
     }
@@ -2434,7 +2438,8 @@ class WindowAgent extends EventEmitter {
   }
 
   /**
-   * `done`, at a result, once the session it ended a turn in is done: the host is at rest (`atRest`: no turn, nothing
+   * `done`, at a result (or where the host comes to rest without one: an idle `command_lifecycle`), once the
+   * session it ended a turn in is done: the host is at rest (`atRest`: no turn, nothing
    * queued, no background task; a host without it goes by the CLI's last task list), no agent or workflow runs, ambient
    * or not (VS Code's dot would be blue), and no prompt is open (the session waits). A turn that ends while work goes
    * on in the background says nothing yet. Work that ends is taken up by a turn of the CLI's own (its task

@@ -1087,6 +1087,43 @@ describe("attention", () => {
       expect(dones(attention)).toEqual([{ kind: "done", session: "s1", title: "Fix the flaky test", isError: true, durationMs: 9, text: "second" }]);
     });
 
+    /** 2.1.334's CLI: a queued command cancelled while no turn runs comes with `idle`. */
+    const cancelled = (session: string, uuid: string, idle: boolean) => ({
+      type: "command_lifecycle",
+      command_uuid: `cmd-${uuid}`,
+      state: "cancelled",
+      ...(idle && { idle: true }),
+      uuid,
+      session_id: session,
+    });
+
+    test("a queued prompt taken back while the CLI is idle: the host is at rest with no result after it, and done goes out then, once", async () => {
+      const { sidebar, attention } = await listedWindow();
+      let queued = true;
+      Object.defineProperty(sidebar.channels.get("c1")!, "atRest", { get: () => !queued, set: () => {}, configurable: true });
+      sidebar.emit("c1", init("s1"));
+      sidebar.emit("c1", turnEnd("s1", "r-1", "first"));
+      expect(dones(attention)).toEqual([]);
+      queued = false; // the host drops the command, then forwards the message
+      sidebar.emit("c1", cancelled("s1", "l-1", true));
+      expect(dones(attention)).toEqual([{ kind: "done", session: "s1", title: "Fix the flaky test", isError: false, durationMs: 2344, text: "first" }]);
+      sidebar.emit("c1", cancelled("s1", "l-2", true));
+      expect(dones(attention)).toHaveLength(1);
+    });
+
+    test("a command cancelled during a turn, or while the host stays busy, says nothing", async () => {
+      const { sidebar, attention } = await listedWindow();
+      let queued = true;
+      Object.defineProperty(sidebar.channels.get("c1")!, "atRest", { get: () => !queued, set: () => {}, configurable: true });
+      sidebar.emit("c1", init("s1"));
+      sidebar.emit("c1", turnEnd("s1", "r-1", "first"));
+      sidebar.emit("c1", cancelled("s1", "l-1", true)); // another prompt still queued
+      expect(dones(attention)).toEqual([]);
+      queued = false;
+      sidebar.emit("c1", cancelled("s1", "l-2", false)); // no `idle`: the host doesn't read it as rest
+      expect(dones(attention)).toEqual([]);
+    });
+
     test("without atRest (an older host), the task list decides, at the next result", async () => {
       const { sidebar, attention } = await listedWindow();
       Object.defineProperty(sidebar.channels.get("c1")!, "atRest", { get: () => undefined, set: () => {}, configurable: true });
