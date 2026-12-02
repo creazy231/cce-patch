@@ -1165,6 +1165,9 @@ function patchExtensionJs(code: string): { patched: string; count: number } {
       patched = patched.replace(re, `"${target}",!0`);
       count += matches.length;
       console.log(`  Enabled ${matches.length}x: ${target}`);
+    } else {
+      // 2.1.334 dropped sessionsListEnabled: the Session Manager view is always there.
+      console.log(`  Not in this version (nothing to enable): ${target}`);
     }
   }
 
