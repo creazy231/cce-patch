@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { Tailscale, findCli, findConsentUrl, parseServeStatus, parseStatus, runCli } from "../lib/tailscale.js";
+import { Tailscale, findCli, findClis, findConsentUrl, parseServeStatus, parseStatus, runCli } from "../lib/tailscale.js";
 import { sleep } from "./support";
 
 // Nothing in here runs the real Tailscale CLI. Every Tailscale gets the fake script
@@ -12,7 +12,9 @@ import { sleep } from "./support";
 const FAKE = path.resolve(import.meta.dir, "fixtures/fake-tailscale.sh");
 const TAILSCALE_JS = path.resolve(import.meta.dir, "../lib/tailscale.js");
 const APP_CLI = "/Applications/Tailscale.app/Contents/MacOS/Tailscale";
-const KNOWN_CLIS = [APP_CLI, "/usr/local/bin/tailscale", "/opt/homebrew/bin/tailscale", "/usr/bin/tailscale"];
+// The standalone app (tailscale.com/download) can live in a localized folder.
+const LOCALIZED_CLI = "/Applications/Tailscale.localized/Tailscale.app/Contents/MacOS/Tailscale";
+const KNOWN_CLIS = [APP_CLI, LOCALIZED_CLI, "/usr/local/bin/tailscale", "/opt/homebrew/bin/tailscale", "/usr/bin/tailscale"];
 const CONSENT_URL = "https://login.tailscale.com/f/serve?node=abc";
 const CONSENT_TEXT = `\nServe is not enabled on your tailnet.\nTo enable, visit:\n\n         ${CONSENT_URL}\n`;
 const VERSION_WARNING = 'Warning: client version "1.94.2-t2de4d317a" != tailscaled server version "1.104.6-t3b273a64c"';
@@ -217,7 +219,7 @@ describe("findCli", () => {
     expect(findCli({ CCE_REMOTE_TAILSCALE: "" }, only(APP_CLI))).toBe(APP_CLI);
   });
 
-  test("then the app's own binary, /usr/local/bin, Homebrew and /usr/bin, in that order", () => {
+  test("then the app's own binary, the standalone app's in a localized folder, /usr/local/bin, Homebrew and /usr/bin, in that order", () => {
     for (let i = 0; i < KNOWN_CLIS.length; i++) {
       expect(findCli({}, only(...KNOWN_CLIS.slice(i)))).toBe(KNOWN_CLIS[i]);
     }
@@ -241,6 +243,25 @@ describe("findCli", () => {
   test("is null when there is nothing, with or without a PATH", () => {
     expect(findCli({ PATH: "/opt/bin" }, () => false)).toBeNull();
     expect(findCli({}, () => false)).toBeNull();
+  });
+});
+
+describe("findClis", () => {
+  const only = (...present: string[]) => (candidate: string) => present.includes(candidate);
+
+  test("lists every CLI there is, in findCli's order, each once", () => {
+    const env = { PATH: ["/usr/local/bin", "/opt/bin"].join(path.delimiter) };
+    expect(findClis(env, only(APP_CLI, LOCALIZED_CLI, "/usr/local/bin/tailscale", "/opt/bin/tailscale"))).toEqual([
+      APP_CLI,
+      LOCALIZED_CLI,
+      "/usr/local/bin/tailscale",
+      "/opt/bin/tailscale",
+    ]);
+  });
+
+  test("the override alone while it is set, or nothing", () => {
+    expect(findClis({ CCE_REMOTE_TAILSCALE: "/fake/ts" }, only("/fake/ts", APP_CLI, LOCALIZED_CLI))).toEqual(["/fake/ts"]);
+    expect(findClis({ CCE_REMOTE_TAILSCALE: "/fake/ts" }, only(APP_CLI))).toEqual([]);
   });
 });
 
@@ -719,6 +740,64 @@ describe("Tailscale.serveOff and serveStatus (stub runner)", () => {
     for (const result of [{ code: 1, stderr: DAEMON_DOWN }, { code: null, timedOut: true }, { code: null, error: enoent }, { stdout: "No serve config\n" }, { stdout: "" }]) {
       expect(await stubbed(stubRun(result).run).serveStatus(47821)).toEqual({ configured: false });
     }
+  });
+});
+
+/**
+ * Two Tailscale apps on one Mac (the App Store one and the standalone one, each with its own network
+ * extension): each CLI answers for its own backend, `states` maps a CLI to its BackendState.
+ */
+function installs(states: Record<string, string>, extra: object = {}) {
+  const calls: Array<{ command: string; args: string[] }> = [];
+  const run = async (command: string, args: string[]): Promise<RunResult> => {
+    calls.push({ command, args });
+    const stdout = args[0] === "status" ? JSON.stringify({ ...STATUS, BackendState: states[command] }) : "";
+    return { code: 0, stdout, stderr: "", timedOut: false, stopped: false };
+  };
+  const exists = (file: string) => file in states;
+  return { tailscale: new Tailscale({ env: { PATH: "/nowhere" }, run, exists, now: () => 0, ...extra }), calls };
+}
+
+describe("Tailscale with two installs (stub runner)", () => {
+  test("the one whose backend runs is the one used: status, then serve", async () => {
+    const { tailscale, calls } = installs({ [APP_CLI]: "Stopped", [LOCALIZED_CLI]: "Running" });
+    expect((await tailscale.status()).running).toBe(true);
+    expect(await tailscale.serveOn(47821)).toEqual({ ok: true });
+    expect(calls.map((call) => [call.command, call.args[0]])).toEqual([
+      [APP_CLI, "status"],
+      [LOCALIZED_CLI, "status"],
+      [LOCALIZED_CLI, "serve"],
+    ]);
+  });
+
+  test("a later read asks the one in use first", async () => {
+    let now = 0;
+    const { tailscale, calls } = installs({ [APP_CLI]: "Stopped", [LOCALIZED_CLI]: "Running" }, { now: () => now });
+    await tailscale.status();
+    now += 10_000; // past the cache
+    expect((await tailscale.status()).running).toBe(true);
+    expect(calls.map((call) => call.command)).toEqual([APP_CLI, LOCALIZED_CLI, LOCALIZED_CLI]);
+  });
+
+  test("when none runs, the first one's state is what is said, and the first one is used", async () => {
+    const { tailscale, calls } = installs({ [APP_CLI]: "Stopped", [LOCALIZED_CLI]: "NeedsLogin" });
+    const status = await tailscale.status();
+    expect(status.running).toBe(false);
+    expect(status.backendState).toBe("Stopped");
+    expect(await tailscale.serveOff(47821)).toEqual({ ok: true });
+    expect(calls.at(-1)?.command).toBe(APP_CLI);
+  });
+
+  test("with one install nothing changes: serve runs it without a status read first", async () => {
+    const { tailscale, calls } = installs({ [APP_CLI]: "Stopped" });
+    expect(await tailscale.serveOff(47821)).toEqual({ ok: true });
+    expect(calls.map((call) => [call.command, call.args[0]])).toEqual([[APP_CLI, "serve"]]);
+  });
+
+  test("Open Tailscale opens the app whose backend runs", async () => {
+    const { tailscale, calls } = installs({ [APP_CLI]: "Stopped", [LOCALIZED_CLI]: "Running" }, { platform: "darwin" });
+    await tailscale.openApp();
+    expect(calls.at(-1)).toEqual({ command: "open", args: ["-a", "/Applications/Tailscale.localized/Tailscale.app"] });
   });
 });
 

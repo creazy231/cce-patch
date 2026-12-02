@@ -30,6 +30,8 @@ const NOT_INSTALLED_TEXT = 'Tailscale is not installed';
 
 const KNOWN_CLIS = [
   '/Applications/Tailscale.app/Contents/MacOS/Tailscale',
+  // The standalone app (tailscale.com/download) can live in a localized folder.
+  '/Applications/Tailscale.localized/Tailscale.app/Contents/MacOS/Tailscale',
   '/usr/local/bin/tailscale',
   '/opt/homebrew/bin/tailscale',
   '/usr/bin/tailscale',
@@ -85,18 +87,28 @@ const KNOWN_CLIS = [
  * @returns {string | null}
  */
 function findCli(env = process.env, exists = fs.existsSync) {
+  return findClis(env, exists)[0] ?? null;
+}
+
+/**
+ * Every Tailscale CLI there is, in findCli()'s order, each once (the override alone while it is
+ * set). A Mac can have more than one Tailscale app, the App Store one and the standalone one, each
+ * with its own network extension, and only one of them is connected (see Tailscale._readStatus).
+ * @param {NodeJS.ProcessEnv} [env]
+ * @param {(file: string) => boolean} [exists]
+ * @returns {string[]}
+ */
+function findClis(env = process.env, exists = fs.existsSync) {
   const override = env.CCE_REMOTE_TAILSCALE;
-  if (override) return exists(override) ? override : null;
-  for (const candidate of KNOWN_CLIS) {
-    if (exists(candidate)) return candidate;
-  }
+  if (override) return exists(override) ? [override] : [];
+  const found = KNOWN_CLIS.filter((candidate) => exists(candidate));
   for (const dir of String(env.PATH ?? '').split(path.delimiter)) {
     // An empty or relative entry means the current directory: never run a `tailscale` found there.
     if (!path.isAbsolute(dir)) continue;
     const candidate = path.join(dir, 'tailscale');
-    if (exists(candidate)) return candidate;
+    if (!found.includes(candidate) && exists(candidate)) found.push(candidate);
   }
-  return null;
+  return found;
 }
 
 // --- reading the CLI's output ---------------------------------------------------------------
@@ -346,19 +358,24 @@ class Tailscale {
    *   now?: () => number,
    *   platform?: string,
    * }} [options]
-   *   cli: the CLI to run. Without it findCli() looks on every read, so a Tailscale installed later
-   *     is found without a reload.
-   *   env: the environment for findCli() and for the CLI.
+   *   cli: the CLI to run. Without it findClis() looks on every read, so a Tailscale installed later
+   *     is found without a reload; with several, the one whose backend runs is used.
+   *   env: the environment for findClis() and for the CLI.
    *   run: starts a program (see runCli); tests pass a stub.
    *   now: the clock of the status cache.
    *   platform: where openApp() works (macOS).
+   *   exists: whether a file is there (findClis); tests pass a stub.
    */
-  constructor({ cli, env = process.env, run = runCli, now = Date.now, platform = process.platform } = {}) {
+  constructor({ cli, env = process.env, run = runCli, now = Date.now, platform = process.platform, exists = fs.existsSync } = {}) {
     this._cli = cli;
     this._env = env;
     this._run = run;
     this._now = now;
     this._platform = platform;
+    this._exists = exists;
+    // The CLI the last status read settled on (the one whose backend runs, else the first).
+    /** @type {string | null} */
+    this._chosen = null;
     /** @type {{ at: number, value: Status } | null} */
     this._cache = null;
     /** @type {Promise<Status> | null} */
@@ -440,13 +457,41 @@ class Tailscale {
    */
   async openApp() {
     if (this._platform !== 'darwin') return;
-    const result = await this._run('open', ['-a', 'Tailscale'], { env: this._env, timeoutMs: CLI_TIMEOUT_MS });
+    // With two Tailscale apps, the one whose CLI is in use: `open -a` takes the app's path too.
+    const cli = this._cli ?? (await this._cliToUse());
+    const app = cli?.match(/^(.+\.app)\/Contents\/MacOS\/[^/]+$/)?.[1] ?? 'Tailscale';
+    const result = await this._run('open', ['-a', app], { env: this._env, timeoutMs: CLI_TIMEOUT_MS });
     if (!succeeded(result)) throw new Error(describeFailure(result, CLI_TIMEOUT_MS));
   }
 
-  /** @returns {Promise<Status>} */
+  /**
+   * The status from the CLI whose backend runs. A Mac can have two Tailscale apps (App Store and
+   * standalone), each with a CLI that answers for its own network extension; the one the user has
+   * connected says Running, the other Stopped. So each CLI is asked in turn, the one in use first,
+   * until one runs; when none does, the first one's answer stands (and its CLI is used).
+   * @returns {Promise<Status>}
+   */
   async _readStatus() {
-    const result = await this._exec(['status', '--json'], CLI_TIMEOUT_MS);
+    const clis = this._cli ? [this._cli] : findClis(this._env, this._exists);
+    if (this._chosen && clis.includes(this._chosen)) clis.unshift(...clis.splice(clis.indexOf(this._chosen), 1));
+    /** @type {{ cli: string, status: Status } | null} */
+    let first = null;
+    for (const cli of clis) {
+      const status = await this._statusOf(cli);
+      if (status.running) {
+        this._chosen = cli;
+        return status;
+      }
+      if (!first || (!first.status.installed && status.installed)) first = { cli, status };
+    }
+    if (!first) return { installed: false, running: false, httpsEnabled: false };
+    this._chosen = first.cli;
+    return first.status;
+  }
+
+  /** @param {string} cli @returns {Promise<Status>} */
+  async _statusOf(cli) {
+    const result = await this._execWith(cli, ['status', '--json'], CLI_TIMEOUT_MS);
     if (/** @type {NodeJS.ErrnoException | undefined} */ (result.error)?.code === 'ENOENT') {
       return { installed: false, running: false, httpsEnabled: false };
     }
@@ -456,6 +501,17 @@ class Tailscale {
     } catch {
       return { installed: true, running: false, error: 'Tailscale printed something that is not JSON' };
     }
+  }
+
+  /**
+   * The CLI for anything but a status read: with several, the one a status read (cached for 5 s)
+   * settled on, so `serve` goes to the backend that runs.
+   * @returns {Promise<string | null>}
+   */
+  async _cliToUse() {
+    const clis = findClis(this._env, this._exists);
+    if (clis.length > 1) await this.status();
+    return this._chosen && clis.includes(this._chosen) ? this._chosen : clis[0] ?? null;
   }
 
   /**
@@ -480,8 +536,17 @@ class Tailscale {
    * @returns {Promise<RunResult>}
    */
   async _exec(args, timeoutMs, until) {
-    const cli = this._cli ?? findCli(this._env);
+    const cli = this._cli ?? (await this._cliToUse());
     if (!cli) return notFound();
+    return this._execWith(cli, args, timeoutMs, until);
+  }
+
+  /**
+   * Runs the given CLI. Never rejects.
+   * @param {string} cli @param {string[]} args @param {number} timeoutMs @param {RunOptions['until']} [until]
+   * @returns {Promise<RunResult>}
+   */
+  async _execWith(cli, args, timeoutMs, until) {
     try {
       return await this._run(cli, args, { env: this._env, timeoutMs, until });
     } catch (error) {
@@ -497,4 +562,4 @@ class Tailscale {
   }
 }
 
-module.exports = { Tailscale, findCli, parseStatus, parseServeStatus, findConsentUrl, runCli };
+module.exports = { Tailscale, findCli, findClis, parseStatus, parseServeStatus, findConsentUrl, runCli };
