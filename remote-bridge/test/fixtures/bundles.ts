@@ -1,6 +1,6 @@
 // Synthetic stand-ins for the Claude Code extension's minified bundles, written by hand for the
 // patch tests (install.test.ts). They copy only the *shape* of the code the phone remote hooks
-// into (2.1.327 and 2.1.220), with different minified names, and some names with `$` in them
+// into (2.1.333, 2.1.327 and 2.1.220), with different minified names, and some names with `$` in them
 // (esbuild emits those) so the anchors' identifier escaping is exercised. Not extension code.
 //
 // The webview snippets run under `evaluate` with a fake JSX runtime: components return plain
@@ -73,6 +73,23 @@ const BOOT_327 =
 export const WEBVIEW_327 = [HEAD_327, list327(CONTENT_327), BOOT_327].join("");
 
 /**
+ * The 2.1.333 boot: the roots get the root element from a helper, `Xr()`, which looks it up and
+ * clears its data attributes (the boot has read them by then). The Session Manager's root follows
+ * a promise chain, and the chat's root renders two children.
+ */
+const BOOT_333 =
+  `function Xr(){let e=Rq(document.querySelector("#root"));for(let t of Object.keys(e.dataset))delete e.dataset[t];return e}` +
+  `function Ex(){let a=Bz(),c=new Mk(a),d=new Lc(a);if(Ow(c),window.IS_SESSION_LIST_ONLY){` +
+  `Lp(d).then((P)=>{d.assetUris=P}),$Q.createRoot(Xr()).render(jx(Xa,{children:jx(Yb,{children:jx(Rl,{sessions:c,` +
+  `context:d,sessionStates:a.sessionStates})})}));return}{let{addSidePanelLook:P}=Sq;P()}` +
+  `let p=Rq(document.querySelector("#root")),v={initialSession:p.dataset.initialSession};` +
+  `Ux(()=>{}),$Q.createRoot(Xr()).render(jx(Xa,{children:Jx(Yb,{onError:Ep,` +
+  `children:[jx(Pk,{sessions:c,context:d}),jx(Gv,{})]})}))}`;
+
+/** 2.1.333 shape: the 2.1.327 list, booted as in 2.1.333 (BOOT_333). */
+export const WEBVIEW_333 = [HEAD_327, list327(CONTENT_327), BOOT_333].join("");
+
+/**
  * The 2.1.327 shape after a plausible upstream refactor: the list's content moved into a child
  * component, `Pl`, defined after the list, which gets the tab and the sessions as props. The tab
  * state and the row stay in `Pk`, so the content can't see a state declared next to the tab's:
@@ -133,7 +150,8 @@ export const WEBVIEW_220 = [
 /** What each webview snippet calls things: the list component, its props, the boot function, helpers. */
 export const WEBVIEW_NAMES = {
   "327": { list: "Pk", boot: "Ex", useState: "S$", jsxs: "Jx", jsx: "jx", root: "$Q", css: "Hq", hash: "Zr4Kp1" },
-  "220": { list: "Lw", boot: "Gt", useState: "Rt", jsxs: "Ye", jsx: "ye", root: "Nb", css: "cS", hash: "Qm2Tn8" },
+  "333": { list: "Pk", boot: "Ex", useState: "S$", jsxs: "Jx", jsx: "jx", root: "$Q", css: "Hq", hash: "Zr4Kp1" },
+  "220":{ list: "Lw", boot: "Gt", useState: "Rt", jsxs: "Ye", jsx: "ye", root: "Nb", css: "cS", hash: "Qm2Tn8" },
 } as const;
 
 /** Upstream rules for the sessions list classes (shortened), the CSS the Connection rules go after. */

@@ -242,13 +242,31 @@ const SCOPE_LIMIT = 100000;
 const IS_OPEN = `(typeof ${OPEN}!=="undefined"&&${OPEN})`;
 const setOpen = (value: string) => `(typeof ${SET_OPEN}==="function"&&${SET_OPEN}(${value}))`;
 
-const APP_ROOT = /([\w$]+)\.createRoot\(document\.querySelector\("#root"\)\)\.render\(/g;
+// An app root renders into the #root element: `X.createRoot(document.querySelector("#root"))`, or
+// since 2.1.333 `X.createRoot(F())`, where F looks the element up (and clears its data attributes).
+const ROOT_ELEMENT = String.raw`(?:document\.querySelector\("#root"\)|([\w$]+)\(\))`;
+const APP_ROOT = new RegExp(String.raw`([\w$]+)\.createRoot\(${ROOT_ELEMENT}\)\.render\(`, "g");
 // An app root the attach hook went into (see attachEdits).
-const HOOKED_ROOT = /\(window\.__cceRemote&&window\.__cceRemote\.attach\([\w$]+\),[\w$]+\)\.createRoot\(document\.querySelector\("#root"\)\)\.render\(/g;
+const HOOKED_ROOT = new RegExp(String.raw`\(window\.__cceRemote&&window\.__cceRemote\.attach\([\w$]+\),[\w$]+\)\.createRoot\(${ROOT_ELEMENT}\)\.render\(`, "g");
+
+/** Whether some `function NAME(){…}` looks up the #root element. */
+function looksUpRoot(code: string, name: string): boolean {
+  for (const m of code.matchAll(new RegExp(String.raw`(?<![\w$.])function ${escRe(name)}\(\)\{`, "g"))) {
+    const open = m.index! + m[0].length - 1;
+    const close = findClose(code, open);
+    if (close > 0 && code.substring(open, close).includes('document.querySelector("#root")')) return true;
+  }
+  return false;
+}
+
+/** The app roots (APP_ROOT); a helper's call counts only when the helper looks up #root. */
+function appRoots(code: string): RegExpMatchArray[] {
+  return [...code.matchAll(APP_ROOT)].filter((m) => !m[2] || looksUpRoot(code, m[2]));
+}
 
 /**
- * Every app root, `X.createRoot(document.querySelector("#root")).render(…{sessions:S…`, hands its
- * sessions manager to the runtime first: `(window.__cceRemote&&window.__cceRemote.attach(S),X)`.
+ * Every app root, `X.createRoot(<the #root element>).render(…{sessions:S…`, hands its sessions
+ * manager to the runtime first: `(window.__cceRemote&&window.__cceRemote.attach(S),X)`.
  * Only where a statement or an expression list can go on with `(` (after `{`, `,`, `;` or the `)`
  * of an `if`), so the parenthesised expression can't become a call of what's before it. `found`
  * counts the roots, hooked or not: one that can't be hooked has a Connection tab without the bridge.
@@ -256,7 +274,7 @@ const HOOKED_ROOT = /\(window\.__cceRemote&&window\.__cceRemote\.attach\([\w$]+\
 function attachEdits(code: string, log: Log): { edits: Edit[]; found: number } {
   const edits: Edit[] = [];
   let found = 0;
-  for (const m of code.matchAll(APP_ROOT)) {
+  for (const m of appRoots(code)) {
     found++;
     const at = m.index!;
     // The prop of this root's own render call (300 chars on could reach into the next root's).
@@ -383,11 +401,11 @@ export function patchWebviewConnection(
   if (code.includes(CONNECTION_RUNTIME) || code.includes(SET_OPEN)) {
     log("  Already patched: Connection tab");
     const hooked = [...code.matchAll(HOOKED_ROOT)].length;
-    const unhooked = [...code.matchAll(APP_ROOT)].length;
+    const unhooked = appRoots(code).length;
     return { patched: code, count: 0, checks: { attach: hooked > 0 && unhooked === 0, tab: code.includes(SET_OPEN) } };
   }
   const { edits: attach, found: roots } = attachEdits(code, log);
-  if (roots === 0) log('  Could not find an app root (createRoot(document.querySelector("#root")).render)');
+  if (roots === 0) log('  Could not find an app root (createRoot(document.querySelector("#root") or a helper that looks it up).render)');
   else if (attach.length === roots) log(`  Connection runtime attached to ${roots} app root(s)`);
   else log(`  Connection runtime attached to ${attach.length} of ${roots} app roots: in the others the Connection tab can't reach the bridge`);
   const tab = tabEdits(code, log);

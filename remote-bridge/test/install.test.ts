@@ -21,6 +21,7 @@ import {
   WEBVIEW_327,
   WEBVIEW_327_CHILD,
   WEBVIEW_327_HOOK,
+  WEBVIEW_333,
   WEBVIEW_CSS,
   WEBVIEW_NAMES,
   elements,
@@ -120,7 +121,7 @@ describe("patchExtensionRemote", () => {
 });
 
 /** Fake hooks for running a patched sessions list: each useState initial value maps to a state. */
-function listEnv(version: "327" | "220", state: { tab?: string; conn?: boolean }, calls: unknown[][] = []) {
+function listEnv(version: keyof typeof WEBVIEW_NAMES, state: { tab?: string; conn?: boolean }, calls: unknown[][] = []) {
   const names = WEBVIEW_NAMES[version];
   const useState = (initial: unknown) => {
     if (initial === "local") return [state.tab ?? "local", (v: unknown) => calls.push(["setTab", v])];
@@ -148,13 +149,13 @@ function listEnv(version: "327" | "220", state: { tab?: string; conn?: boolean }
   };
 }
 
-function renderList(version: "327" | "220", code: string, state: { tab?: string; conn?: boolean }, authMethod: string, calls?: unknown[][]) {
+function renderList(version: keyof typeof WEBVIEW_NAMES, code: string, state: { tab?: string; conn?: boolean }, authMethod: string, calls?: unknown[][]) {
   const names = WEBVIEW_NAMES[version];
   const { env, mount } = listEnv(version, state, calls);
   const { [names.list]: List } = evaluate(code, env, [names.list]);
-  const props = version === "327"
-    ? { sessions: [{ id: "s1", title: "First" }], authMethod, isSessionListOnly: false, onSelect: () => {} }
-    : { localSessions: [{ id: "s1", title: "First" }], remoteSessions: [], authMethod, isSessionListOnly: false, onSelectSession: () => {} };
+  const props = version === "220"
+    ? { localSessions: [{ id: "s1", title: "First" }], remoteSessions: [], authMethod, isSessionListOnly: false, onSelectSession: () => {} }
+    : { sessions: [{ id: "s1", title: "First" }], authMethod, isSessionListOnly: false, onSelect: () => {} };
   const tree: El = List(props);
   return { tree, all: elements(tree), mount };
 }
@@ -169,7 +170,7 @@ const classOf = (el: El) => String(el.props.className ?? "");
 const hasClass = (el: El, name: string) => classOf(el).split(/\s+/).includes(name);
 
 describe("patchWebviewConnection", () => {
-  for (const [version, code] of [["327", WEBVIEW_327], ["220", WEBVIEW_220]] as const) {
+  for (const [version, code] of [["333", WEBVIEW_333], ["327", WEBVIEW_327], ["220", WEBVIEW_220]] as const) {
     const names = WEBVIEW_NAMES[version];
     const css = (k: string) => `${k}_${names.hash}`;
 
@@ -197,11 +198,17 @@ describe("patchWebviewConnection", () => {
       for (const listOnly of [false, true]) {
         const attached: unknown[] = [];
         const roots: unknown[] = [];
+        const rootElement = { id: "root", dataset: { initialSession: "s1" } };
         const env = {
           window: { __cceRemote: { attach: (s: unknown) => attached.push(s) }, IS_SESSION_LIST_ONLY: listOnly },
-          document: { querySelector: () => "#root element" },
+          document: { querySelector: (sel: string) => (sel === "#root" ? rootElement : null) },
           [names.root]: { createRoot: (el: unknown) => ({ render: (tree: unknown) => roots.push([el, tree]) }) },
           [names.jsx]: jsx,
+          [names.jsxs]: jsx,
+          Rq: (el: unknown) => el,
+          Lp: () => ({ then: () => {} }),
+          Sq: { addSidePanelLook: () => {} },
+          Gv: "Gv",
           Bz: () => ({ sessionStates: [] }),
           Az: () => ({ sessionStates: [] }),
           Mk: function Mk(this: any) { this.kind = "sessions"; },
@@ -217,6 +224,8 @@ describe("patchWebviewConnection", () => {
         const { [names.boot]: boot } = evaluate(patched.slice(CONNECTION_RUNTIME.length), env, [names.boot]);
         boot();
         expect(roots).toHaveLength(1);
+        // The root still renders into the #root element.
+        expect((roots[0] as any)[0]).toBe(rootElement);
         expect(attached).toHaveLength(1);
         expect((attached[0] as any).kind).toBe("sessions");
         // The very sessions object the app renders with.
@@ -414,6 +423,17 @@ describe("patchWebviewConnection", () => {
     expect(patched.split("window.__cceRemote.attach(").length - 1).toBe(1);
     expect(() => parses(patched)).not.toThrow();
     expect(text()).toMatch(/1 of 2 app roots/);
+  });
+
+  test("a root rendered into what another helper returns is not taken for the app root (2.1.333 shape)", () => {
+    // Only a helper that looks up #root stands for the root element.
+    const code = WEBVIEW_333.replace('function Xr(){let e=Rq(document.querySelector("#root"));', "function Xr(){let e=Rq(document.body);");
+    expect(code).not.toBe(WEBVIEW_333);
+    const { log, text } = logs();
+    const { patched, checks } = patchWebviewConnection(code, log);
+    expect(checks).toEqual({ attach: false, tab: true });
+    expect(patched).not.toContain("window.__cceRemote.attach(");
+    expect(text()).toMatch(/could not find an app root/i);
   });
 
   test("a second run of a partly hooked bundle still fails the check", () => {
