@@ -164,6 +164,26 @@ function patchWebviewJs(code: string): { patched: string; count: number } {
     console.log(`  Warning: Could not find ${funcName} function`);
   }
 
+  // Step 3b (2.1.333+): while open, the component tells the active session that its list is
+  // open over the chat,
+  //   re(()=>{if(e&&f)return f.historyOpen.value=!0,()=>void(f.historyOpen.value=!1)},[e,f])
+  // and a permission prompt under an open list ignores answers given with the keyboard ("Key
+  // ignored. History is open."). The panel is always open but never covers the chat, so it never
+  // marks the list open. Same prologue as the guard (searched again: the guard edit moved text).
+  const historyBody = patched.indexOf("}){", patched.indexOf(guardAnchor));
+  if (patched.indexOf(guardAnchor) !== -1 && historyBody !== -1) {
+    const from = historyBody + 3;
+    const nextFn = patched.indexOf("function ", from);
+    const prologue = patched.substring(from, Math.min(nextFn === -1 ? Infinity : nextFn, from + 1500));
+    const history = prologue.match(new RegExp(`if\\(${escRe(isOpenVar)}&&([\\w$]+)\\)return \\1\\.historyOpen\\.value=!0,`));
+    if (history && history.index !== undefined) {
+      const at = from + history.index + "if(".length;
+      patched = patched.substring(0, at) + "!1/*patched:history-not-open*/&&" + patched.substring(at);
+      count++;
+      console.log(`  The panel no longer marks the session list open over the chat (historyOpen)`);
+    }
+  }
+
   // Step 4: Replace the overlay div (click-outside backdrop) with the resize handle.
   // The overlay sits exactly between the chat column and the panel in #root's flex
   // row, so its slot is where the drag handle belongs (behaviour: RESIZE_SCRIPT,
@@ -1263,6 +1283,10 @@ function patchOne(extDir: string, label: string, revert: boolean, remote: boolea
     ["isOpen forced true", /[\w$]+,\{isOpen:!0,onClose:/.test(wvJsCode)],
     // A list built only while the dropdown is open renders an empty panel (2.1.309).
     ["sessions list not gated on the dropdown", !/,\{isOpen:!0,onClose:[^]{0,600}?localSessions:[\w$]+\?/.test(wvJsCode)],
+    // 2.1.333+: an open list makes permission prompts ignore keyboard answers. Every place
+    // that marks it open must be the patched one (none before 2.1.333).
+    ["keyboard answers not blocked by the panel", [...wvJsCode.matchAll(/\.historyOpen\.value=!0/g)]
+      .every((m) => wvJsCode.substring(m.index! - 80, m.index!).includes("/*patched:history-not-open*/"))],
     ["status dot injected", wvJsCode.includes("cce-status-dot")],
     ["current file/selection not attached by default", selResult.count > 0],
     ["panel resize handle added", wvJsCode.includes("cce-patch: drag-to-resize the sessions panel")],
