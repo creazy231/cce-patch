@@ -24,7 +24,7 @@
  */
 
 import { readFileSync, writeFileSync, existsSync, copyFileSync, readdirSync } from "fs";
-import { join } from "path";
+import { basename, join } from "path";
 import { homedir } from "os";
 import { installCommitButton } from "./claude-commit/install.ts";
 import {
@@ -504,6 +504,11 @@ function patchSessionStatusDots(code: string): { patched: string; count: number 
 }
 
 // ── Webview CSS patches: sessions sidebar layout ──
+// The panel's width: the dragged one (appendResizeScript) or the original 20% / 200–350px default.
+const PANEL_WIDTH = "var(--cce-sessions-w,clamp(200px,20%,350px))";
+// The panel's divider: a VS Code side view's border.
+const PANEL_BORDER = "1px solid var(--vscode-sideBar-border,var(--vscode-panel-border,var(--app-menu-border)))";
+
 function patchWebviewCss(css: string, jsCode: string): { patched: string; count: number } {
   let patched = css;
   let count = 0;
@@ -530,7 +535,7 @@ function patchWebviewCss(css: string, jsCode: string): { patched: string; count:
         "box-sizing:border-box;" +
         // A VS Code side view rather than a popup menu: sidebar background and border.
         "background:var(--vscode-sideBar-background,var(--app-menu-background));" +
-        "border-left:1px solid var(--vscode-sideBar-border,var(--vscode-panel-border,var(--app-menu-border)));" +
+        `border-left:${PANEL_BORDER};` +
         "border-radius:0;" +
         "display:flex;" +
         "z-index:1;" +
@@ -538,7 +543,7 @@ function patchWebviewCss(css: string, jsCode: string): { patched: string; count:
         "flex-direction:column;" +
         // Dragged width (set by the resize script) or the original 20% / 200–350px
         // default; the chat always keeps at least 300px.
-        "width:var(--cce-sessions-w,clamp(200px,20%,350px));" +
+        `width:${PANEL_WIDTH};` +
         "min-width:160px;" +
         "max-width:max(160px,calc(100% - 300px));" +
         "max-height:none !important;" +
@@ -679,6 +684,34 @@ function patchSessionsPanelCss(css: string, jsCode: string): { patched: string; 
     (skipped.length ? ` (skipped rules for missing classes: ${[...new Set(skipped)].join(", ")})` : "")
   );
   return { patched: css + out, count: 1 };
+}
+
+// ── Webview CSS patches: the new look's sessions card back into the panel (newLook.css) ──
+// The new look (2.1.333+) styles the dropdown as a floating card, on classes of its own that are
+// merged into the dropdown's: `[data-look=new] .dropdown_X{margin-top:4px;border:…;
+// background-image:…;box-shadow:…;animation-name:appear_X;width:min(400px,…);right:8px!important}`
+// (`[data-standing-bars]` too: right:12px!important), and it caps the list at the card's height
+// (`[data-look=new] .dropdown_X .content_X{max-height:calc(…)}`). Those outrank patchWebviewCss's
+// single-class panel rule: the `right` offset pushes the panel over the chat, the shadow and the
+// card width stay, dragging stops resizing it, and the list ends halfway down. These rules repeat
+// the panel's class (0,4,0), so they win without the new look's class names. Inside the panel,
+// patchSessionsPanelCss's look wins where it outranks the new look; some of the new look's own
+// rules still apply (its row gutter and active-row bar, 31px tabs, its search box).
+function patchNewLookPanelCss(css: string, jsCode: string): { patched: string; count: number } {
+  const dropdown = jsCode.match(/dropdown:"(dropdown_\w+)"/)?.[1];
+  const content = jsCode.match(/[\w$]+=\{[^}]*sessionItem:"sessionItem_\w+"[^}]*\}/)?.[0].match(/\bcontent:"(content_\w+)"/)?.[1];
+  if (!dropdown || !content) {
+    console.log("  Could not find the panel or sessions list CSS classes");
+    return { patched: css, count: 0 };
+  }
+  const P = `.${dropdown}`.repeat(4);
+  const rules =
+    "\n/* cce-patch: the new look's sessions card as the side panel */" +
+    `\n${P}{inset:auto !important;margin:0;border:0;border-left:${PANEL_BORDER};border-radius:0;` +
+    `background-image:none;box-shadow:none;animation:none;width:${PANEL_WIDTH}}` +
+    `\n${P} .${content}{max-height:none}`;
+  console.log("  Added the new look's panel overrides");
+  return { patched: css + rules, count: 1 };
 }
 
 // ── Webview CSS patches: session status dots ──
@@ -1138,6 +1171,25 @@ function patchExtensionJs(code: string): { patched: string; count: number } {
   return { patched, count };
 }
 
+/** The CSS patches for one stylesheet of the webview (`name` is its file name, for the log). */
+function patchStylesheet(name: string, original: string, wvJsOriginal: string, remote: boolean): { patched: string; count: number } {
+  let css = original;
+  let count = 0;
+  const step = (title: string, patchFn: (css: string) => { patched: string; count: number }) => {
+    console.log(`\n[webview/${name} — ${title}]`);
+    const result = patchFn(css);
+    css = result.patched;
+    count += result.count;
+  };
+  step("sidebar", (c) => patchWebviewCss(c, wvJsOriginal));
+  if (name === "newLook.css") step("new look: sessions card → panel", (c) => patchNewLookPanelCss(c, wvJsOriginal));
+  step("panel look + resize handle", (c) => patchSessionsPanelCss(c, wvJsOriginal));
+  step("status dots", patchStatusDotsCss);
+  step("selection chip", patchSelectionCss);
+  if (remote) step("Connection tab", (c) => patchConnectionCss(c, wvJsOriginal));
+  return { patched: css, count };
+}
+
 function patchOne(extDir: string, label: string, revert: boolean, remote: boolean): boolean {
   const extJs = join(extDir, "extension.js");
   const extJsBak = join(extDir, "extension.js.bak");
@@ -1145,6 +1197,11 @@ function patchOne(extDir: string, label: string, revert: boolean, remote: boolea
   const webviewJsBak = join(extDir, "webview", "index.js.bak");
   const webviewCss = join(extDir, "webview", "index.css");
   const webviewCssBak = join(extDir, "webview", "index.css.bak");
+  // 2.1.333+: the webview loads newLook.css instead of index.css while Claude Code's new look
+  // (`claudeCode.newLook`) is on. It's a whole stylesheet of its own, so it gets the same patches.
+  const newLookCss = join(extDir, "webview", "newLook.css");
+  const newLookCssBak = join(extDir, "webview", "newLook.css.bak");
+  const stylesheets = [[webviewCss, webviewCssBak], [newLookCss, newLookCssBak]].filter(([css, bak]) => existsSync(css) || existsSync(bak));
 
   console.log(`\n${"=".repeat(60)}`);
   console.log(`  ${label}`);
@@ -1153,7 +1210,7 @@ function patchOne(extDir: string, label: string, revert: boolean, remote: boolea
 
   if (revert) {
     let reverted = 0;
-    for (const [src, dst] of [[extJsBak, extJs], [webviewJsBak, webviewJs], [webviewCssBak, webviewCss]]) {
+    for (const [src, dst] of [[extJsBak, extJs], [webviewJsBak, webviewJs], [webviewCssBak, webviewCss], [newLookCssBak, newLookCss]]) {
       if (existsSync(src)) {
         copyFileSync(src, dst);
         reverted++;
@@ -1170,7 +1227,7 @@ function patchOne(extDir: string, label: string, revert: boolean, remote: boolea
   }
 
   // Create backups from originals (only if backup doesn't exist yet)
-  for (const [file, bak] of [[extJs, extJsBak], [webviewJs, webviewJsBak], [webviewCss, webviewCssBak]]) {
+  for (const [file, bak] of [[extJs, extJsBak], [webviewJs, webviewJsBak], ...stylesheets]) {
     if (!existsSync(bak)) {
       copyFileSync(file, bak);
       console.log(`  Backup: ${bak}`);
@@ -1332,43 +1389,15 @@ function patchOne(extDir: string, label: string, revert: boolean, remote: boolea
     console.log("  No JS patches applied.");
   }
 
-  // 3. Patch webview/index.css (sidebar layout + status dots)
-  const wvCssOriginal = readFileSync(webviewCssBak, "utf-8");
-  let wvCssCode = wvCssOriginal;
-  let wvCssCount = 0;
-
-  console.log("\n[webview/index.css — sidebar]");
-  const sidebarCssResult = patchWebviewCss(wvCssCode, wvJsOriginal);
-  wvCssCode = sidebarCssResult.patched;
-  wvCssCount += sidebarCssResult.count;
-
-  console.log("\n[webview/index.css — panel look + resize handle]");
-  const panelCssResult = patchSessionsPanelCss(wvCssCode, wvJsOriginal);
-  wvCssCode = panelCssResult.patched;
-  wvCssCount += panelCssResult.count;
-
-  console.log("\n[webview/index.css — status dots]");
-  const dotsCssResult = patchStatusDotsCss(wvCssCode);
-  wvCssCode = dotsCssResult.patched;
-  wvCssCount += dotsCssResult.count;
-
-  console.log("\n[webview/index.css — selection chip]");
-  const selCssResult = patchSelectionCss(wvCssCode);
-  wvCssCode = selCssResult.patched;
-  wvCssCount += selCssResult.count;
-
-  if (remote) {
-    console.log("\n[webview/index.css — Connection tab]");
-    const connCssResult = patchConnectionCss(wvCssCode, wvJsOriginal);
-    wvCssCode = connCssResult.patched;
-    wvCssCount += connCssResult.count;
-  }
-
-  if (wvCssCount > 0) {
-    writeFileSync(webviewCss, wvCssCode, "utf-8");
-    totalPatches += wvCssCount;
-  } else {
-    console.log("  No CSS patches applied.");
+  // 3. Patch the stylesheets: webview/index.css, and newLook.css where there is one
+  for (const [css, bak] of stylesheets) {
+    const result = patchStylesheet(basename(css), readFileSync(bak, "utf-8"), wvJsOriginal, remote);
+    if (result.count > 0) {
+      writeFileSync(css, result.patched, "utf-8");
+      totalPatches += result.count;
+    } else {
+      console.log("  No CSS patches applied.");
+    }
   }
 
   if (totalPatches === 0) {
