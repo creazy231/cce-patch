@@ -760,7 +760,12 @@ function patchSelectionOptIn(code: string): { patched: string; count: number } {
   // Locate every anchor before changing anything: gating send() without the chip
   // change would leave no way to attach a selection at all.
   const fieldRe = /selection=([\w$]+)\(void 0\);dismissedSelection;/;
-  const sendRe = /if\(([\w$]+)&&!([\w$]+)\(this\.lastSentSelection,this\.selection\.value\)\)/;
+  // send() attaches the selection when `if(INCLUDE&&!SAME(this.lastSentSelection,this.selection.value))`;
+  // 2.1.334 also re-attaches one whose queued prompt was taken back:
+  //   if(INCLUDE&&(!SAME(this.lastSentSelection,this.selection.value)||this.canTakeBack(this.queuedWith.selection)))
+  // Only these exact conditions: the opt-in goes in front of the whole rest, so the rest must be one
+  // operand of `&&` (an `a||b` without its parentheses would let `b` attach the selection anyway).
+  const sendRe = /if\(([\w$]+)&&(?=![\w$]+\(this\.lastSentSelection,this\.selection\.value\)\)|\(![\w$]+\(this\.lastSentSelection,this\.selection\.value\)\|\|this\.canTakeBack\(this\.queuedWith\.selection\)\)\))/;
   const dismissRe = /dismissSelection\(\)\{([^}]*)\}/;
   // function CHIP({currentSelection:S,onRemove:R}){let L=LABEL(S);return JSXS("span",{className:CSS.selectionChip,…
   const chipRe = /function ([\w$]+)\(\{currentSelection:([\w$]+),onRemove:[\w$]+\}\)\{let [\w$]+=([\w$]+)\(\2\);return ([\w$]+)\("span",\{className:([\w$]+)\.selectionChip/;
@@ -793,14 +798,14 @@ function patchSelectionOptIn(code: string): { patched: string; count: number } {
   const [, chipFn, , labelFn, jsxs, chipCss] = chip;
   const [renderSrc, selVar, jsx, onRemove] = render;
   const s = footerSession;
-  // The chip's file icon, so the off state looks like the chip (optional).
+  // The chip's file icon, so the off state looks like the chip (optional). Since 2.1.333 the new
+  // look shows another icon for selected lines first: `children:[COND?ICON:JSX(FILE_ICON,{}),…`.
   const icon = code.substring(chip.index!, chip.index! + 800)
-    .match(/children:\[[\w$]+\(([\w$]+),\{\}\),[\w$]+\("span",\{children:/)?.[1];
+    .match(/children:\[(?:[^\[\]]*?:)?[\w$]+\(([\w$]+),\{\}\),[\w$]+\("span",\{children:/)?.[1];
 
   let patched = code;
   patched = patched.replace(fieldRe, (_m, sig) => `selection=${sig}(void 0);cceSelOn=${sig}(!1);dismissedSelection;`);
-  patched = patched.replace(sendRe, (_m, include, same) =>
-    `if(${include}&&this.cceSelOn?.value===!0&&!${same}(this.lastSentSelection,this.selection.value))`);
+  patched = patched.replace(sendRe, (_m, include) => `if(${include}&&this.cceSelOn?.value===!0&&`);
   patched = patched.replace(dismissRe, (_m, body) =>
     `dismissSelection(){if(this.cceSelOn)this.cceSelOn.value=!1;else{${body}}}`);
 
