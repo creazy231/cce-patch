@@ -1,6 +1,6 @@
 // Synthetic stand-ins for the Claude Code extension's minified bundles, written by hand for the
 // patch tests (install.test.ts). They copy only the *shape* of the code the phone remote hooks
-// into (2.1.333, 2.1.327 and 2.1.220), with different minified names, and some names with `$` in them
+// into (2.1.335, 2.1.333, 2.1.327 and 2.1.220), with different minified names, and some names with `$` in them
 // (esbuild emits those) so the anchors' identifier escaping is exercised. Not extension code.
 //
 // The webview snippets run under `evaluate` with a fake JSX runtime: components return plain
@@ -90,6 +90,31 @@ const BOOT_333 =
 export const WEBVIEW_333 = [HEAD_327, list327(CONTENT_327), BOOT_333].join("");
 
 /**
+ * The 2.1.335 sessions list component `Pk`: the tab row is built before the `return`, in a
+ * declaration (`Hw=w$&&Jx("div",{className:Hq.segmented,…})`), so the list's root comes after the
+ * row. With a `newSessionButton` (the new look's Session Manager) the root puts that button in a
+ * row of its own first and the tab row inside the search row, before the search field; otherwise
+ * the tab row comes first, as before.
+ */
+const list335 = (content: string) =>
+  `function Pk({sessions:e,authMethod:t,isSessionListOnly:n,newSessionButton:N$,onSelect:o}){bQ();` +
+  `let w$=t==="claudeai",[R$,F$]=S$("local"),T=w$?R$:"local",[Q,V]=S$(""),Y=Ta(null),f$=!!N$;` +
+  `function K(z){if(z.key==="Escape")V("")}` +
+  `let Hw=w$&&Jx("div",{className:Hq.segmented,children:[` +
+  `Jx("button",{className:\`\${Hq.tab} \${T==="local"?Hq.tabActive:""}\`,"aria-pressed":T==="local",` +
+  `onClick:()=>{Y.current=null,F$("local")},children:[jx(Gi,{className:Hq.tabIcon}),"Local"]}),` +
+  `Jx("button",{className:\`\${Hq.tab} \${T==="remote"?Hq.tabActive:""}\`,"aria-pressed":T==="remote",` +
+  `onClick:()=>{F$("remote")},children:[jx(Gk,{className:Hq.tabIcon}),"Cloud"]})]}),` +
+  `Dn=jx("input",{type:"text",value:Q,onChange:(z)=>V(z.target.value),placeholder:"Search sessions…",className:Hq.searchInput});` +
+  `return Jx("div",{ref:Y,className:Hq.root,onKeyDown:K,role:n?"group":void 0,children:[` +
+  `f$?Jx("div",{"data-create-row":"",children:[N$]}):Hw,` +
+  `Jx("div",{className:Hq.searchRow,children:[f$?Hw:Dn,f$&&Dn]}),` +
+  `${content}]})}`;
+
+/** 2.1.335 shape: the 2.1.335 list (row before the root), booted as in 2.1.333. The Web tab is "Cloud". */
+export const WEBVIEW_335 = [HEAD_327, list335(CONTENT_327), BOOT_333].join("");
+
+/**
  * The 2.1.327 shape after a plausible upstream refactor: the list's content moved into a child
  * component, `Pl`, defined after the list, which gets the tab and the sessions as props. The tab
  * state and the row stay in `Pk`, so the content can't see a state declared next to the tab's:
@@ -151,6 +176,7 @@ export const WEBVIEW_220 = [
 export const WEBVIEW_NAMES = {
   "327": { list: "Pk", boot: "Ex", useState: "S$", jsxs: "Jx", jsx: "jx", root: "$Q", css: "Hq", hash: "Zr4Kp1" },
   "333": { list: "Pk", boot: "Ex", useState: "S$", jsxs: "Jx", jsx: "jx", root: "$Q", css: "Hq", hash: "Zr4Kp1" },
+  "335": { list: "Pk", boot: "Ex", useState: "S$", jsxs: "Jx", jsx: "jx", root: "$Q", css: "Hq", hash: "Zr4Kp1" },
   "220":{ list: "Lw", boot: "Gt", useState: "Rt", jsxs: "Ye", jsx: "ye", root: "Nb", css: "cS", hash: "Qm2Tn8" },
 } as const;
 

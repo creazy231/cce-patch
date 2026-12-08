@@ -22,6 +22,7 @@ import {
   WEBVIEW_327_CHILD,
   WEBVIEW_327_HOOK,
   WEBVIEW_333,
+  WEBVIEW_335,
   WEBVIEW_CSS,
   WEBVIEW_NAMES,
   elements,
@@ -149,13 +150,20 @@ function listEnv(version: keyof typeof WEBVIEW_NAMES, state: { tab?: string; con
   };
 }
 
-function renderList(version: keyof typeof WEBVIEW_NAMES, code: string, state: { tab?: string; conn?: boolean }, authMethod: string, calls?: unknown[][]) {
+function renderList(
+  version: keyof typeof WEBVIEW_NAMES,
+  code: string,
+  state: { tab?: string; conn?: boolean },
+  authMethod: string,
+  calls?: unknown[][],
+  extraProps: Record<string, unknown> = {},
+) {
   const names = WEBVIEW_NAMES[version];
   const { env, mount } = listEnv(version, state, calls);
   const { [names.list]: List } = evaluate(code, env, [names.list]);
   const props = version === "220"
-    ? { localSessions: [{ id: "s1", title: "First" }], remoteSessions: [], authMethod, isSessionListOnly: false, onSelectSession: () => {} }
-    : { sessions: [{ id: "s1", title: "First" }], authMethod, isSessionListOnly: false, onSelect: () => {} };
+    ? { localSessions: [{ id: "s1", title: "First" }], remoteSessions: [], authMethod, isSessionListOnly: false, onSelectSession: () => {}, ...extraProps }
+    : { sessions: [{ id: "s1", title: "First" }], authMethod, isSessionListOnly: false, onSelect: () => {}, ...extraProps };
   const tree: El = List(props);
   return { tree, all: elements(tree), mount };
 }
@@ -170,9 +178,11 @@ const classOf = (el: El) => String(el.props.className ?? "");
 const hasClass = (el: El, name: string) => classOf(el).split(/\s+/).includes(name);
 
 describe("patchWebviewConnection", () => {
-  for (const [version, code] of [["333", WEBVIEW_333], ["327", WEBVIEW_327], ["220", WEBVIEW_220]] as const) {
+  for (const [version, code] of [["335", WEBVIEW_335], ["333", WEBVIEW_333], ["327", WEBVIEW_327], ["220", WEBVIEW_220]] as const) {
     const names = WEBVIEW_NAMES[version];
     const css = (k: string) => `${k}_${names.hash}`;
+    // The second tab: "Web" until 2.1.333, "Cloud" since 2.1.334.
+    const remoteTab = version === "335" ? "Cloud" : "Web";
 
     test(`hooks both app roots and adds the tab (${version} shape)`, () => {
       const { log, text } = logs();
@@ -234,7 +244,7 @@ describe("patchWebviewConnection", () => {
       }
     });
 
-    test(`the tab row shows Local, Web and Connection (${version} shape)`, () => {
+    test(`the tab row shows Local, ${remoteTab} and Connection (${version} shape)`, () => {
       const { patched } = patchWebviewConnection(code, () => {});
       const { all } = renderList(version, patched, {}, "claudeai");
       const row = all.find((el) => classOf(el).startsWith(css("segmented")))!;
@@ -244,7 +254,7 @@ describe("patchWebviewConnection", () => {
       const tabs = (row.props.children as El[]).filter(Boolean);
       expect(tabs.map((t) => elements(t).flatMap((e) => [e.props.children].flat()).filter((c) => typeof c === "string"))).toEqual([
         ["Local"],
-        ["Web"],
+        [remoteTab],
         ["Connection"],
       ]);
       const conn = tabs[2];
@@ -379,6 +389,56 @@ describe("patchWebviewConnection", () => {
       expect(text()).toContain("Already patched");
     });
   }
+
+  test("the row built before the list's root (2.1.335 shape): the root after it is the one marked", () => {
+    const { log, text } = logs();
+    const { patched, checks } = patchWebviewConnection(WEBVIEW_335, log);
+    expect(checks).toEqual({ attach: true, tab: true });
+    expect(text()).toMatch(/Connection tab added/);
+    // The row's declaration and the root, in that order, each changed in place.
+    expect(patched).toMatch(/let Hw=Jx\("div",\{className:Hq\.segmented\+/);
+    expect(patched).toContain('className:Hq.root+((typeof __cceConn!=="undefined"&&__cceConn)?" cce-conn-root":""),onKeyDown:K,');
+  });
+
+  test("the new look's Session Manager (2.1.335): the tab row inside the search row still opens and closes Connection", () => {
+    // With a newSessionButton the root shows that button first and the tab row inside the search
+    // row, before the search field (the Connection CSS keeps the row visible there).
+    const { patched } = patchWebviewConnection(WEBVIEW_335, () => {});
+    const hash = WEBVIEW_NAMES["335"].hash;
+    const newSession = jsx("button", { "data-new-session": "", children: "New session" });
+    for (const conn of [false, true]) {
+      const calls: unknown[][] = [];
+      const { tree, all } = renderList("335", patched, { conn }, "claudeai", calls, { newSessionButton: newSession });
+      const [createRow, searchRow] = (tree.props.children as El[]).filter(Boolean);
+      expect(createRow.props["data-create-row"]).toBe("");
+      expect(hasClass(searchRow, `searchRow_${hash}`)).toBe(true);
+      const row = (searchRow.props.children as El[])[0];
+      expect(classOf(row).startsWith(`segmented_${hash}`)).toBe(true);
+      expect(hasClass(row, "cce-conn-on")).toBe(conn);
+      const [, , connTab] = (row.props.children as El[]).filter(Boolean);
+      expect(connTab.props.children).toEqual(["Connection"]);
+      expect(hasClass(tree, "cce-conn-root")).toBe(conn);
+      expect(all.some((el) => hasClass(el, "cce-conn"))).toBe(conn);
+      expect(all.some((el) => hasClass(el, `sessionItem_${hash}`))).toBe(!conn);
+      connTab.props.onClick();
+      expect(calls).toEqual([["setConn", true]]);
+    }
+  });
+
+  test("a root only after the list's content is not taken for the list's root (the content is inside it)", () => {
+    const code = WEBVIEW_335.replace("className:Hq.root,onKeyDown:K,", "onKeyDown:K,").replace(
+      `"No web sessions yet"})`,
+      `"No web sessions yet",ref:jx("div",{className:Hq.root,children:null})})`,
+    );
+    expect(code.split("className:Hq.root,").length - 1).toBe(1);
+    expect(code.indexOf("className:Hq.root,")).toBeGreaterThan(code.indexOf("className:`${Hq.content}"));
+    const { log, text } = logs();
+    const { patched, checks } = patchWebviewConnection(code, log);
+    expect(checks).toEqual({ attach: true, tab: false });
+    expect(patched).not.toContain("__cceConn");
+    expect(withoutAttach(patched)).toBe(code);
+    expect(text()).toMatch(/missing: sessions list root/);
+  });
 
   test("picks the sessions list's tab state, not another component's useState(\"local\")", () => {
     const { patched } = patchWebviewConnection(WEBVIEW_327, () => {});
@@ -533,7 +593,11 @@ describe("patchConnectionCss", () => {
     const added = patched.slice(css.length);
     expect(added).toContain(`.cce-conn-on>.tab_${hash}.tabActive_${hash}:not(.cce-conn-tab){`);
     expect(added).toContain(`.cce-no-web>.tab_${hash}:nth-child(2){display:none}`);
-    expect(added).toContain(`.cce-conn-root>.searchRow_${hash}{display:none}`);
+    // No session search while Connection is open: the search row goes, or, where it holds the tab
+    // row (the new look's Session Manager, 2.1.335), everything in it but the tab row.
+    expect(added).toContain(`.cce-conn-root>.searchRow_${hash}:not(:has(>.segmented_${hash})){display:none}`);
+    expect(added).toContain(`.cce-conn-root>.searchRow_${hash}>:not(.segmented_${hash}){display:none}`);
+    expect(added).not.toContain(`.cce-conn-root>.searchRow_${hash}{`);
     for (const cls of ["cce-conn", "cce-conn-view", "cce-conn-primary", "cce-conn-qr", "cce-conn-input", "cce-conn-notice", "cce-conn-device"]) {
       expect(added).toContain(`.${cls}`);
     }
@@ -549,7 +613,7 @@ describe("patchConnectionCss", () => {
   test("2.1.220 class names", () => {
     const { hash } = WEBVIEW_NAMES["220"];
     const { patched } = patchConnectionCss("", WEBVIEW_220, () => {});
-    expect(patched).toContain(`.cce-conn-root>.searchRow_${hash}{display:none}`);
+    expect(patched).toContain(`.cce-conn-root>.searchRow_${hash}:not(:has(>.segmented_${hash})){display:none}`);
     expect(patched).toContain(`.cce-no-web>.tab_${hash}:nth-child(2)`);
   });
 

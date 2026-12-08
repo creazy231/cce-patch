@@ -296,7 +296,9 @@ function attachEdits(code: string, log: Log): { edits: Edit[]; found: number } {
  * The tab, all or nothing (in the sessions list component; CSS = its CSS module, TAB/SET its tab
  * state, GUARD its claude.ai-login flag):
  *   [TAB,SET]=USE("local"),       → + [__cceConn,__cceSetConn]=USE(!1),
- *   className:CSS.root,           → + " cce-conn-root" while open (CSS hides the search row)
+ *   className:CSS.root,           → + " cce-conn-root" while open (CSS hides the search row);
+ *                                   before the row, or since 2.1.335 after it (the row is built
+ *                                   in a declaration before the `return` that renders the root)
  *   GUARD&&JSXS("div",{className:CSS.segmented,children:[<Local>,<Web>]})
  *     → the row for every login (" cce-no-web" hides Web for the others), " cce-conn-on" while
  *       open, a click on another tab closes Connection, and a third tab: Connection
@@ -328,10 +330,6 @@ function tabEdits(code: string, log: Log): { edits: Edit[]; summary: string } {
     .filter((s) => new RegExp(`(?<![\\w$.])${escRe(s[2])}\\("local"\\)`).test(tabs))
     .pop();
 
-  // The list's root element: the nearest `className:CSS.root,` before the row.
-  const rootFrom = Math.max(0, rowAt - 3000);
-  const root = [...code.substring(rootFrom, rowAt).matchAll(new RegExp(`className:${escRe(css)}\\.root,`, "g"))].pop();
-
   // The list content: the first `JSX("div",{(id:LIST,)?className:`${CSS.content}…` after the row,
   // where a conditional expression can stand in for it.
   const contentRe = new RegExp(`([\\w$]+)\\("div",\\{(?:id:[\\w$]+,)?className:\`\\$\\{${escRe(css)}\\.content\\}`, "g");
@@ -341,6 +339,18 @@ function tabEdits(code: string, log: Log): { edits: Edit[]; summary: string } {
   // Only where a conditional expression means the same as the element alone (list item,
   // argument, property value, ternary branch), so `__cceConn?A:` can't regroup what's before it.
   const contentSwappable = !!content && "[,(:?".includes(code[content.index - 1]);
+
+  // The list's root element, `className:CSS.root,`: the nearest before the row (the row is one of
+  // its children), or, where the row is built before the `return` that renders the root (2.1.335:
+  // `ROW=GUARD&&JSXS("div",{className:CSS.segmented,…}),…;return JSXS("div",{…className:CSS.root,…`),
+  // the nearest before the list content, which is always inside the root.
+  const rootRe = new RegExp(`className:${escRe(css)}\\.root,`, "g");
+  let rootFrom = Math.max(0, rowAt - 3000);
+  let root = [...code.substring(rootFrom, rowAt).matchAll(rootRe)].pop();
+  if (!root && content && contentNear) {
+    rootFrom = arrayClose;
+    root = [...code.substring(rootFrom, content.index).matchAll(rootRe)].pop();
+  }
 
   const missing = [
     !state && "tab state",
@@ -433,8 +443,10 @@ const TAB_RULES: [string, string][] = [
   [".cce-conn-on>.{tab}.{tabActive}:not(.cce-conn-tab):not(:hover)", "color:var(--vscode-descriptionForeground)"],
   // Logins without web sessions (upstream shows them no tab row): no Web tab.
   [".cce-no-web>.{tab}:nth-child(2)", "display:none"],
-  // No session search while Connection is open.
-  [".cce-conn-root>.{searchRow}", "display:none"],
+  // No session search while Connection is open. The new look's Session Manager (2.1.335) puts the
+  // tab row inside the search row: there only the row's other parts (filters, search field) go.
+  [".cce-conn-root>.{searchRow}:not(:has(>.{segmented}))", "display:none"],
+  [".cce-conn-root>.{searchRow}>:not(.{segmented})", "display:none"],
 ];
 
 /** The Connection view: VS Code theme tokens only, in the look of the panel (patchSessionsPanelCss). */
