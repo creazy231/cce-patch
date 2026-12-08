@@ -29,11 +29,13 @@ import { homedir } from "os";
 import { installCommitButton } from "./claude-commit/install.ts";
 import {
   REMOTE_DIR,
+  findClose,
   installRemoteBridge,
   patchConnectionCss,
   patchExtensionRemote,
   patchWebviewConnection,
   removeRemoteBridge,
+  scanToClose,
   turnChromeAutoAcceptOff,
   turnRemoteAccessOff,
 } from "./remote-bridge/install.ts";
@@ -92,7 +94,7 @@ function escRepl(v: string): string {
 }
 
 // ── Webview JS patches: sessions sidebar always open ──
-function patchWebviewJs(code: string): { patched: string; count: number } {
+function patchWebviewJs(code: string): { patched: string; count: number; outsideClicks: boolean } {
   let patched = code;
   let count = 0;
 
@@ -102,7 +104,7 @@ function patchWebviewJs(code: string): { patched: string; count: number } {
 
   if (!cssModuleMatch) {
     console.log("  Could not find sessions dropdown CSS module");
-    return { patched, count };
+    return { patched, count, outsideClicks: true };
   }
 
   const cssVar = cssModuleMatch[1];
@@ -114,7 +116,7 @@ function patchWebviewJs(code: string): { patched: string; count: number } {
   const cssUseIdx = patched.indexOf(`${cssVar}.overlay`);
   if (cssUseIdx === -1) {
     console.log(`  Could not find ${cssVar}.overlay usage`);
-    return { patched, count };
+    return { patched, count, outsideClicks: true };
   }
 
   // NOTE: the component name is minified and may start with `$` (e.g. `$ot` in
@@ -124,7 +126,7 @@ function patchWebviewJs(code: string): { patched: string; count: number } {
   const allFuncMatches = [...searchBack.matchAll(/function\s+([\w$]+)\(\{isOpen:([\w$]+),/g)];
   if (allFuncMatches.length === 0) {
     console.log("  Could not find sessions dropdown function");
-    return { patched, count };
+    return { patched, count, outsideClicks: true };
   }
   const funcMatch = allFuncMatches[allFuncMatches.length - 1];
   const funcName = funcMatch[1];
@@ -137,18 +139,30 @@ function patchWebviewJs(code: string): { patched: string; count: number } {
   // 2.1.331 calls a hook in between (`Ume(e)`, the focus to restore on Escape), so the
   // guard stands alone:
   //   M(()=>{if(e)S.current()},[e]);let R=Ume(e);if(!e)return null;
-  // Only the component's prologue is searched: from its body to its first nested function.
+  // 2.1.339 declares the outside-click handler and its helpers (nested functions) before it:
+  //   …;function P(F){…}function W(){…}function U(){…}if(!e)return null;function H(F){…}
+  // Only the component's own statements count: the first closing bracket after the guard must
+  // be the component body's `}` (one in a nested function closes that function first). Where
+  // the body can't be bracket-matched, its prologue up to the first nested function is searched.
   const guardAnchor = `function ${funcName}({isOpen:${isOpenVar},`;
   const guardIdx = patched.indexOf(guardAnchor);
   const bodyIdx = guardIdx === -1 ? -1 : patched.indexOf("}){", guardIdx);
+  const openEsc = escRe(isOpenVar);
   if (bodyIdx !== -1) {
     const bodyStart = bodyIdx + 3;
-    const nextFn = patched.indexOf("function ", bodyStart);
-    const prologueEnd = Math.min(nextFn === -1 ? Infinity : nextFn, bodyStart + 1500);
-    const prologue = patched.substring(bodyStart, prologueEnd);
-    const openEsc = escRe(isOpenVar);
-    const guardRe = new RegExp(`,!${openEsc}\\)return null;|(^|[;{}])if\\(!${openEsc}\\)return null;`);
-    const guard = prologue.match(guardRe);
+    const bodyClose = findClose(patched, bodyIdx + 2, 60000);
+    const guardRe = new RegExp(`,!${openEsc}\\)return null;|(^|[;{}])if\\(!${openEsc}\\)return null;`, "g");
+    let guard: RegExpMatchArray | undefined;
+    if (bodyClose > 0) {
+      for (const m of patched.substring(bodyStart, bodyClose).matchAll(guardRe)) {
+        const end = bodyStart + m.index! + m[0].length;
+        if (scanToClose(patched, end, bodyClose - end + 1) === bodyClose) { guard = m; break; }
+      }
+    } else {
+      const nextFn = patched.indexOf("function ", bodyStart);
+      const prologueEnd = Math.min(nextFn === -1 ? Infinity : nextFn, bodyStart + 1500);
+      guard = patched.substring(bodyStart, prologueEnd).match(new RegExp(guardRe.source)) ?? undefined;
+    }
     if (guard && guard.index !== undefined) {
       const absIdx = bodyStart + guard.index;
       const replacement = guard[0].startsWith(",")
@@ -184,6 +198,39 @@ function patchWebviewJs(code: string): { patched: string; count: number } {
     }
   }
 
+  // Step 3c (2.1.339+): outside clicks no longer land on the backdrop (the overlay, step 4);
+  // while open, the component listens on the whole document, in the capture phase:
+  //   A(()=>{if(!e)return;let F=new window.AbortController;for(let Y of["pointerdown","mousedown","click"])document.addEventListener(Y,(K)=>B.current(K),{capture:!0,signal:F.signal});return()=>F.abort()},[e])
+  // Its handler closes the dropdown, and on a mousedown outside buttons and fields it prevents
+  // the default (no text selection in the chat) and moves the focus back to the message input.
+  // The panel is always open, so that listener would take every click in the window: the
+  // effect never adds it. Searched in the component's body only, and only this exact shape.
+  let outsideClicks = true; // no listener left that would take the window's clicks
+  const listenerBody = patched.indexOf("}){", patched.indexOf(guardAnchor));
+  if (patched.indexOf(guardAnchor) !== -1 && listenerBody !== -1) {
+    const from = listenerBody + 3;
+    const close = findClose(patched, listenerBody + 2, 60000);
+    const body = patched.substring(from, close > 0 ? close : from + 6000);
+    const listenerRe = new RegExp(
+      `if\\(!${openEsc}\\)return;(?=let ${ID}=new window\\.AbortController;for\\(let ${ID} of\\[(?:"[a-z]+",?)+\\]\\)document\\.addEventListener\\()`,
+      "g",
+    );
+    const listeners = [...body.matchAll(listenerRe)];
+    if (listeners.length === 1) {
+      const at = from + listeners[0].index!;
+      patched = patched.substring(0, at) + `if(/*patched:no-outside-click*/!0||!${isOpenVar})return;` + patched.substring(at + listeners[0][0].length);
+      count++;
+      console.log(`  The panel no longer catches clicks outside it (document listener left out)`);
+    } else if (listeners.length > 1) {
+      outsideClicks = false;
+      console.log(`  Found ${listeners.length} outside-click listeners in ${funcName}, expected one — skipped`);
+    } else if (/document\.addEventListener\(/.test(body) && /"(?:pointerdown|mousedown)"/.test(body) && /capture:!0/.test(body)) {
+      // A capture listener for pointer presses in another shape: it would take the window's clicks.
+      outsideClicks = false;
+      console.log(`  ${funcName} listens for presses on the document in a shape this patch doesn't know`);
+    }
+  }
+
   // Step 4: Replace the overlay div (click-outside backdrop) with the resize handle.
   // The overlay sits exactly between the chat column and the panel in #root's flex
   // row, so its slot is where the drag handle belongs (behaviour: RESIZE_SCRIPT,
@@ -198,6 +245,10 @@ function patchWebviewJs(code: string): { patched: string; count: number } {
   // unrelated element (the old code's `lastIndexOf("createElement")` matched a far-away
   // <input> in the JSX-runtime bundle and corrupted the render tree). If the element
   // can't be found, we skip — the CSS rule already hides `.overlay` with display:none.
+  //
+  // 2.1.339 renders the overlay only while a permission prompt waits behind the open
+  // dropdown (`W()&&b("div",{className:VAR.overlay})`, a scrim now: outside clicks are a
+  // document listener, step 3c). The handle must always be there, so the condition goes too.
   const overlayOpen = `("div",{className:${cssVar}.overlay`;
   const overlayOpenIdx = patched.indexOf(overlayOpen);
   if (overlayOpenIdx !== -1) {
@@ -217,9 +268,11 @@ function patchWebviewJs(code: string): { patched: string; count: number } {
     }
     if (depth === 0 && end > overlayOpenIdx) {
       const helper = patched.substring(elemStart, overlayOpenIdx);
-      const removed = patched.substring(elemStart, end);
+      // `COND&&` right in front, where a list item or an argument starts: rendered only then.
+      const cond = patched.substring(Math.max(0, elemStart - 80), elemStart).match(/(?<=[,\[(])!*[\w$.]+(?:\(\))?&&$/)?.[0] ?? "";
+      const removed = patched.substring(elemStart - cond.length, end);
       patched =
-        patched.substring(0, elemStart) +
+        patched.substring(0, elemStart - cond.length) +
         `${helper}("div",{className:"cce-sash","aria-hidden":"true"})` +
         patched.substring(end);
       count++;
@@ -248,7 +301,13 @@ function patchWebviewJs(code: string): { patched: string; count: number } {
   //   JSX runtime:  b(nQe,{isOpen:VAR,onClose:...)
   // EXPR starts with the dropdown's open state; 2.1.281 and later also close it while
   // the host is unresponsive (`isOpen:z&&!q`), so take everything up to `,onClose:`.
-  const renderRe = new RegExp(`(${fnEsc},\\{isOpen:)((${ID})[^,]*)(,onClose:)`);
+  // 2.1.339 mounts the component through an error boundary, `var qwt=ar(J2n)` (`ar(C)`
+  // renders C, with the same props, inside a boundary that adds no element), so the
+  // render call names the wrapper.
+  const wrappers = [...patched.matchAll(new RegExp(`(?<![\\w$.])(${ID})=${ID}\\(${fnEsc}\\)[;,]`, "g"))].map((m) => m[1]);
+  const mountEsc = `(?:${[funcName, ...wrappers].map(escRe).join("|")})`;
+  if (wrappers.length > 0) console.log(`  Mounted through: ${wrappers.join(", ")}`);
+  const renderRe = new RegExp(`(${mountEsc},\\{isOpen:)((${ID})[^,]*)(,onClose:)`);
   const renderMatch = patched.match(renderRe);
   if (renderMatch) {
     patched = patched.replace(renderRe, "$1!0$4");
@@ -259,27 +318,27 @@ function patchWebviewJs(code: string): { patched: string; count: number } {
     // (`localSessions:z?S.listedSessions():[]`), which leaves the panel empty: build
     // it unconditionally.
     const openVar = escRe(renderMatch[3]);
-    const gateRe = new RegExp(`(${fnEsc},\\{isOpen:!0,onClose:[^]{0,600}?localSessions:)${openVar}\\?([^:]+):\\[\\]`);
+    const gateRe = new RegExp(`(${mountEsc},\\{isOpen:!0,onClose:[^]{0,600}?localSessions:)${openVar}\\?([^:]+):\\[\\]`);
     if (gateRe.test(patched)) {
       patched = patched.replace(gateRe, "$1$2");
       count++;
       console.log(`  Sessions list no longer built only while the dropdown is open`);
     }
-  } else if (new RegExp(`${fnEsc},\\{isOpen:!0,onClose:`).test(patched)) {
+  } else if (new RegExp(`${mountEsc},\\{isOpen:!0,onClose:`).test(patched)) {
     console.log(`  Already forced isOpen:!0 in render call`);
   } else {
     console.log(`  WARNING: could not force isOpen:!0 — sidebar will NOT appear`);
   }
 
   // Step 7: Make onClose a no-op to prevent closing (form-agnostic).
-  const noopCloseRe = new RegExp(`(${fnEsc},\\{isOpen:!0,onClose:)\\(\\)=>[^,]+,`);
+  const noopCloseRe = new RegExp(`(${mountEsc},\\{isOpen:!0,onClose:)\\(\\)=>[^,]+,`);
   if (noopCloseRe.test(patched)) {
     patched = patched.replace(noopCloseRe, "$1()=>{},");
     count++;
     console.log(`  Made onClose a no-op`);
   }
 
-  return { patched, count };
+  return { patched, count, outsideClicks };
 }
 
 // ── Webview JS patches: drag-to-resize the sessions panel ──
@@ -816,24 +875,43 @@ function patchSelectionOptIn(code: string): { patched: string; count: number } {
   // send() attaches the selection when `if(INCLUDE&&!SAME(this.lastSentSelection,this.selection.value))`;
   // 2.1.334 also re-attaches one whose queued prompt was taken back:
   //   if(INCLUDE&&(!SAME(this.lastSentSelection,this.selection.value)||this.canTakeBack(this.queuedWith.selection)))
+  // 2.1.337 compares the selection as it was when send was pressed (a send can wait for the session),
+  // read just before into a local:
+  //   let u,p=r?.atPress?r.atPress.selection:this.selection.value;if(INCLUDE&&(!SAME(this.lastSentSelection,p)||this.canTakeBack(this.queuedWith.selection)))
   // Only these exact conditions: the opt-in goes in front of the whole rest, so the rest must be one
   // operand of `&&` (an `a||b` without its parentheses would let `b` attach the selection anyway).
-  const sendRe = /if\(([\w$]+)&&(?=![\w$]+\(this\.lastSentSelection,this\.selection\.value\)\)|\(![\w$]+\(this\.lastSentSelection,this\.selection\.value\)\|\|this\.canTakeBack\(this\.queuedWith\.selection\)\)\))/;
+  // send() is the one place a selection goes into a prompt: an early prompt (sendAtFirstAnswer)
+  // passes its own through send(), and a held command (holdCommand) sends with INCLUDE false.
+  const sendRe = /if\(([\w$]+)&&(?=!([\w$]+)\(this\.lastSentSelection,(this\.selection\.value|[\w$]+)\)\)|\(![\w$]+\(this\.lastSentSelection,(this\.selection\.value|[\w$]+)\)\|\|this\.canTakeBack\(this\.queuedWith\.selection\)\)\))/g;
   const dismissRe = /dismissSelection\(\)\{([^}]*)\}/;
   // function CHIP({currentSelection:S,onRemove:R}){let L=LABEL(S);return JSXS("span",{className:CSS.selectionChip,…
   const chipRe = /function ([\w$]+)\(\{currentSelection:([\w$]+),onRemove:[\w$]+\}\)\{let [\w$]+=([\w$]+)\(\2\);return ([\w$]+)\("span",\{className:([\w$]+)\.selectionChip/;
   const field = code.match(fieldRe);
-  const send = code.match(sendRe);
+  // A compared local must be the selection at the press, declared right before the `if`.
+  const sends = [...code.matchAll(sendRe)].filter((m) => {
+    const value = m[3] ?? m[4];
+    if (value === "this.selection.value") return true;
+    return new RegExp(`(?<![\\w$.])${escRe(value)}=([\\w$]+)\\?\\.atPress\\?\\1\\.atPress\\.selection:this\\.selection\\.value;$`)
+      .test(code.substring(Math.max(0, m.index! - 200), m.index!));
+  });
+  const send = sends.length === 1 ? sends[0] : undefined;
   const dismiss = code.match(dismissRe);
   const chip = code.match(chipRe);
   // The chip is rendered once, by the input footer: `SEL&&JSX(CHIP,{currentSelection:SEL,onRemove:FN})`.
   const render = chip && code.match(
     new RegExp(`([\\w$]+)&&([\\w$]+)\\(${escRe(chip[1])},\\{currentSelection:\\1,onRemove:([\\w$]+)\\}\\)`)
   );
-  // The footer's own `session` prop, from the nearest enclosing component signature.
-  const footerSession = render && render.index !== undefined
-    ? [...code.substring(Math.max(0, render.index - 8000), render.index).matchAll(/function [\w$]+\(\{session:([\w$]+),/g)].pop()?.[1]
-    : undefined;
+  // The footer's own `session` prop: the nearest component signature before the render that
+  // encloses it (bracket-matched). 2.1.337 made the footer anonymous: `memo(function({session:t,…}){`.
+  const footerSession = (() => {
+    if (!render || render.index === undefined) return undefined;
+    const from = Math.max(0, render.index - 20000);
+    const sig = [...code.substring(from, render.index).matchAll(/function(?: [\w$]+)?\(\{session:([\w$]+),/g)].pop();
+    if (!sig) return undefined;
+    const bodyOpen = code.indexOf("}){", from + sig.index!) + 2;
+    const bodyClose = bodyOpen > 1 && bodyOpen < render.index ? findClose(code, bodyOpen, 200000) : -1;
+    return bodyClose > render.index ? sig[1] : undefined;
+  })();
 
   const missing = [
     !field && "session selection field",
@@ -856,9 +934,9 @@ function patchSelectionOptIn(code: string): { patched: string; count: number } {
   const icon = code.substring(chip.index!, chip.index! + 800)
     .match(/children:\[(?:[^\[\]]*?:)?[\w$]+\(([\w$]+),\{\}\),[\w$]+\("span",\{children:/)?.[1];
 
-  let patched = code;
+  // The gate first: its position is in `code`, and the field (in the class before send()) moves it.
+  let patched = code.slice(0, send.index!) + `if(${send[1]}&&this.cceSelOn?.value===!0&&` + code.slice(send.index! + send[0].length);
   patched = patched.replace(fieldRe, (_m, sig) => `selection=${sig}(void 0);cceSelOn=${sig}(!1);dismissedSelection;`);
-  patched = patched.replace(sendRe, (_m, include) => `if(${include}&&this.cceSelOn?.value===!0&&`);
   patched = patched.replace(dismissRe, (_m, body) =>
     `dismissSelection(){if(this.cceSelOn)this.cceSelOn.value=!1;else{${body}}}`);
 
@@ -1166,7 +1244,8 @@ function patchExtensionJs(code: string): { patched: string; count: number } {
       count += matches.length;
       console.log(`  Enabled ${matches.length}x: ${target}`);
     } else {
-      // 2.1.334 dropped sessionsListEnabled: the Session Manager view is always there.
+      // 2.1.334 dropped sessionsListEnabled: the Session Manager view is always there. 2.1.337 dropped
+      // primaryEditorEnabled (2.1.335 already set it to !0 itself): its command no longer has a `when` clause.
       console.log(`  Not in this version (nothing to enable): ${target}`);
     }
   }
@@ -1347,9 +1426,14 @@ function patchOne(extDir: string, label: string, revert: boolean, remote: boolea
     // that marks it open must be the patched one (none before 2.1.333).
     ["keyboard answers not blocked by the panel", [...wvJsCode.matchAll(/\.historyOpen\.value=!0/g)]
       .every((m) => wvJsCode.substring(m.index! - 80, m.index!).includes("/*patched:history-not-open*/"))],
+    // 2.1.339+: while open, the dropdown listens for presses on the whole document. Left in, it
+    // would take every click in the window: no text selection in the chat, focus pulled to the input.
+    ["clicks outside the panel left alone", sidebarResult.outsideClicks],
     ["status dot injected", wvJsCode.includes("cce-status-dot")],
     ["current file/selection not attached by default", selResult.count > 0],
-    ["panel resize handle added", wvJsCode.includes("cce-patch: drag-to-resize the sessions panel")],
+    // The handle renders whatever the state (2.1.339 renders the overlay, its slot, only while a prompt waits).
+    ["panel resize handle added", wvJsCode.includes("cce-patch: drag-to-resize the sessions panel") &&
+      !/(?:&&|\?)[\w$.]+\("div",\{className:"cce-sash"/.test(wvJsCode)],
     ["drafts kept per session", draftResult.count > 0],
   ];
   // A missing bridge is a missing file next to patch.ts, not a changed bundle: reported apart.

@@ -23,6 +23,8 @@ import {
   WEBVIEW_327_HOOK,
   WEBVIEW_333,
   WEBVIEW_335,
+  WEBVIEW_339,
+  ROW_PROPS_339,
   WEBVIEW_CSS,
   WEBVIEW_NAMES,
   elements,
@@ -178,11 +180,11 @@ const classOf = (el: El) => String(el.props.className ?? "");
 const hasClass = (el: El, name: string) => classOf(el).split(/\s+/).includes(name);
 
 describe("patchWebviewConnection", () => {
-  for (const [version, code] of [["335", WEBVIEW_335], ["333", WEBVIEW_333], ["327", WEBVIEW_327], ["220", WEBVIEW_220]] as const) {
+  for (const [version, code] of [["339", WEBVIEW_339], ["335", WEBVIEW_335], ["333", WEBVIEW_333], ["327", WEBVIEW_327], ["220", WEBVIEW_220]] as const) {
     const names = WEBVIEW_NAMES[version];
     const css = (k: string) => `${k}_${names.hash}`;
     // The second tab: "Web" until 2.1.333, "Cloud" since 2.1.334.
-    const remoteTab = version === "335" ? "Cloud" : "Web";
+    const remoteTab = version === "335" || version === "339" ? "Cloud" : "Web";
 
     test(`hooks both app roots and adds the tab (${version} shape)`, () => {
       const { log, text } = logs();
@@ -423,6 +425,39 @@ describe("patchWebviewConnection", () => {
       connTab.props.onClick();
       expect(calls).toEqual([["setConn", true]]);
     }
+  });
+
+  test("the tab row's own props stay (2.1.339 shape): upstream's onClick still runs next to the capture handler", () => {
+    const { log, text } = logs();
+    const { patched, checks } = patchWebviewConnection(WEBVIEW_339, log);
+    expect(checks).toEqual({ attach: true, tab: true });
+    expect(text()).toMatch(/Connection tab added/);
+    // Only the row's head changes: its own props and children follow as before.
+    expect(patched).toContain(`,onClickCapture:(e)=>{`);
+    expect(patched).toContain(`(typeof __cceConn!=="undefined"&&__cceConn)?" cce-conn-on":"")+(w$?"":" cce-no-web"),onClickCapture:`);
+    expect(patched).toContain(`(typeof __cceSetConn==="function"&&__cceSetConn(!1))},${ROW_PROPS_339}children:[`);
+    const calls: unknown[][] = [];
+    const { all } = renderList("339", patched, {}, "claudeai", calls);
+    const row = all.find((el) => classOf(el).startsWith("segmented_Zr4Kp1"))!;
+    expect(typeof row.props.onClickCapture).toBe("function");
+    row.props.onClick();
+    expect(calls).toEqual([["set", "", ""]]);
+    const [, , conn] = (row.props.children as El[]).filter(Boolean);
+    expect(conn.props.children).toEqual(["Connection"]);
+  });
+
+  test("the tab row's own children, not an array in one of its other props", () => {
+    // A prop before the row's children that holds an element with a children array of its own.
+    const code = WEBVIEW_339.replace(ROW_PROPS_339, `"data-x":jx("i",{children:["n"]}),${ROW_PROPS_339}`);
+    expect(code).not.toBe(WEBVIEW_339);
+    const { patched, checks } = patchWebviewConnection(code, () => {});
+    expect(checks.tab).toBe(true);
+    expect(patched).toContain(`"data-x":jx("i",{children:["n"]}),`);
+    const { all } = renderList("339", patched, {}, "claudeai");
+    const row = all.find((el) => classOf(el).startsWith("segmented_Zr4Kp1"))!;
+    const tabs = (row.props.children as El[]).filter(Boolean);
+    expect(tabs).toHaveLength(3);
+    expect(tabs[2].props.children).toEqual(["Connection"]);
   });
 
   test("a root only after the list's content is not taken for the list's root (the content is inside it)", () => {

@@ -1,6 +1,6 @@
 // Synthetic stand-ins for the Claude Code extension's minified bundles, written by hand for the
 // patch tests (install.test.ts). They copy only the *shape* of the code the phone remote hooks
-// into (2.1.335, 2.1.333, 2.1.327 and 2.1.220), with different minified names, and some names with `$` in them
+// into (2.1.339, 2.1.335, 2.1.333, 2.1.327 and 2.1.220), with different minified names, and some names with `$` in them
 // (esbuild emits those) so the anchors' identifier escaping is exercised. Not extension code.
 //
 // The webview snippets run under `evaluate` with a fake JSX runtime: components return plain
@@ -96,11 +96,11 @@ export const WEBVIEW_333 = [HEAD_327, list327(CONTENT_327), BOOT_333].join("");
  * row of its own first and the tab row inside the search row, before the search field; otherwise
  * the tab row comes first, as before.
  */
-const list335 = (content: string) =>
+const list335 = (content: string, rowProps = "") =>
   `function Pk({sessions:e,authMethod:t,isSessionListOnly:n,newSessionButton:N$,onSelect:o}){bQ();` +
   `let w$=t==="claudeai",[R$,F$]=S$("local"),T=w$?R$:"local",[Q,V]=S$(""),Y=Ta(null),f$=!!N$;` +
   `function K(z){if(z.key==="Escape")V("")}` +
-  `let Hw=w$&&Jx("div",{className:Hq.segmented,children:[` +
+  `let Hw=w$&&Jx("div",{className:Hq.segmented,${rowProps}children:[` +
   `Jx("button",{className:\`\${Hq.tab} \${T==="local"?Hq.tabActive:""}\`,"aria-pressed":T==="local",` +
   `onClick:()=>{Y.current=null,F$("local")},children:[jx(Gi,{className:Hq.tabIcon}),"Local"]}),` +
   `Jx("button",{className:\`\${Hq.tab} \${T==="remote"?Hq.tabActive:""}\`,"aria-pressed":T==="remote",` +
@@ -113,6 +113,16 @@ const list335 = (content: string) =>
 
 /** 2.1.335 shape: the 2.1.335 list (row before the root), booted as in 2.1.333. The Web tab is "Cloud". */
 export const WEBVIEW_335 = [HEAD_327, list335(CONTENT_327), BOOT_333].join("");
+
+/**
+ * The 2.1.339 tab row's own props before its children: a click in the row that leaves the focus
+ * outside the list focuses the search field (`onClick:()=>{if(!LIST.current?.contains(…))FOCUS()}`
+ * upstream; here it empties the search, which a test can see).
+ */
+export const ROW_PROPS_339 = `onClick:()=>{if(!Y.current)V("")},`;
+
+/** 2.1.339 shape: the 2.1.335 list, its tab row with an onClick before its children. */
+export const WEBVIEW_339 = [HEAD_327, list335(CONTENT_327, ROW_PROPS_339), BOOT_333].join("");
 
 /**
  * The 2.1.327 shape after a plausible upstream refactor: the list's content moved into a child
@@ -177,6 +187,7 @@ export const WEBVIEW_NAMES = {
   "327": { list: "Pk", boot: "Ex", useState: "S$", jsxs: "Jx", jsx: "jx", root: "$Q", css: "Hq", hash: "Zr4Kp1" },
   "333": { list: "Pk", boot: "Ex", useState: "S$", jsxs: "Jx", jsx: "jx", root: "$Q", css: "Hq", hash: "Zr4Kp1" },
   "335": { list: "Pk", boot: "Ex", useState: "S$", jsxs: "Jx", jsx: "jx", root: "$Q", css: "Hq", hash: "Zr4Kp1" },
+  "339": { list: "Pk", boot: "Ex", useState: "S$", jsxs: "Jx", jsx: "jx", root: "$Q", css: "Hq", hash: "Zr4Kp1" },
   "220":{ list: "Lw", boot: "Gt", useState: "Rt", jsxs: "Ye", jsx: "ye", root: "Nb", css: "cS", hash: "Qm2Tn8" },
 } as const;
 

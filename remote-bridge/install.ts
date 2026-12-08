@@ -60,7 +60,7 @@ const BEFORE_REGEX = new Set(["return", "typeof", "instanceof", "in", "of", "new
  * a bracket or quote in it then throws the count off, which ends in a mismatch, so the hook is
  * skipped. The whole 2.1.220, 2.1.327 and 2.1.328 bundles scan from start to end without one.)
  */
-function scanToClose(code: string, from: number, limit: number): number {
+export function scanToClose(code: string, from: number, limit: number): number {
   const end = Math.min(code.length, from + limit);
   const stack: string[] = []; // the closers expected; "${" is a template literal's expression
   // The last character that counts (not whitespace or a comment), and whether it ended a literal.
@@ -146,7 +146,7 @@ function scanToClose(code: string, from: number, limit: number): number {
 }
 
 /** The index of the bracket that closes the one at `open` (`(`, `[` or `{`); -1 as scanToClose. */
-function findClose(code: string, open: number, limit = 20000): number {
+export function findClose(code: string, open: number, limit = 20000): number {
   const close = scanToClose(code, open + 1, limit - 1);
   return close >= 0 && code[close] === CLOSER[code[open]] ? close : -1;
 }
@@ -313,12 +313,24 @@ function tabEdits(code: string, log: Log): { edits: Edit[]; summary: string } {
     return { edits: [], summary: "" };
   };
 
-  const rows = [...code.matchAll(/([\w$]+)&&([\w$]+)\("div",\{className:([\w$]+)\.segmented,children:\[/g)];
+  // The row: `GUARD&&JSXS("div",{className:CSS.segmented,…children:[` with its tabs in its own
+  // children array. Since 2.1.339 other props can come first (`onClick:()=>{…}`, which focuses the
+  // search field), so the array is the props object's own `children:[`, found by bracket matching.
+  const rows = [...code.matchAll(/([\w$]+)&&([\w$]+)\("div",\{className:([\w$]+)\.segmented,/g)].flatMap((head) => {
+    const at = head.index!;
+    const propsClose = findClose(code, at + head[0].indexOf("{"));
+    if (propsClose < 0) return [];
+    // The first `children:[` that the props object itself holds: the first closer after it that
+    // closes nothing opened after it is the props object's `}` (a nested one closes its own first).
+    for (let c = code.indexOf("children:[", at + head[0].length); c >= 0 && c < propsClose; c = code.indexOf("children:[", c + 1)) {
+      if (scanToClose(code, c, propsClose - c + 1) === propsClose) return [{ head, arrayOpen: c + "children:".length }];
+    }
+    return [];
+  });
   if (rows.length !== 1) return none(rows.length ? `a single tab row (found ${rows.length})` : "tab row");
-  const row = rows[0];
+  const { head: row, arrayOpen } = rows[0];
   const [rowHead, guard, jsxs, css] = row;
   const rowAt = row.index!;
-  const arrayOpen = rowAt + rowHead.length - 1;
   const arrayClose = findClose(code, arrayOpen);
   if (arrayClose < 0) return none("end of the tab row");
   const tabs = code.slice(arrayOpen, arrayClose + 1);
@@ -378,11 +390,12 @@ function tabEdits(code: string, log: Log): { edits: Edit[]; summary: string } {
   const edits: Edit[] = [
     [stateEnd, 0, `[${OPEN},${SET_OPEN}]=${useState}(!1),`],
     [rootFrom + root.index!, root[0].length, `className:${css}.root+(${IS_OPEN}?" cce-conn-root":""),`],
+    // Only the row's head: its own props (2.1.339's onClick) and children stay as they are.
     [
       rowAt,
       rowHead.length,
       `${jsxs}("div",{className:${css}.segmented+(${IS_OPEN}?" cce-conn-on":"")+(${guard}?"":" cce-no-web"),` +
-        `onClickCapture:(e)=>{var t=e&&e.target;if(t&&t.closest&&t.closest("button")&&!t.closest(".cce-conn-tab"))${setOpen("!1")}},children:[`,
+        `onClickCapture:(e)=>{var t=e&&e.target;if(t&&t.closest&&t.closest("button")&&!t.closest(".cce-conn-tab"))${setOpen("!1")}},`,
     ],
     [
       arrayClose,
