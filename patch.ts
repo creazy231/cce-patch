@@ -756,20 +756,57 @@ function patchSessionsPanelCss(css: string, jsCode: string): { patched: string; 
 // the panel's class (0,4,0), so they win without the new look's class names. Inside the panel,
 // patchSessionsPanelCss's look wins where it outranks the new look; some of the new look's own
 // rules still apply (its row gutter and active-row bar, 31px tabs, its search box).
+//
+// 2.1.339's new look gives the dropdown's rows, group headers and tabs rules that outrank that
+// look (one panel class):
+//   [data-look=new] .dropdown_X .content_X .sessionItem_X{padding-left:8px}                        (0,4,0)
+//   [data-look=new] .dropdown_X .groupHeader_X{height:max(26px,1em + 13px)}                         (0,3,0)
+//   [data-look=new] .dropdown_X .groupName_X{color:…;font-size:…;font-weight:500}                   (0,3,0)
+//   [data-look=new]:not(.vscode-high-contrast) .dropdown_X .tab_X.tabActive_X{box-shadow:inset 0 -1px …} (0,5,0)
+// Rows under a group header lost their indent, headers shrank to the card's, and an active tab got
+// an underline beside the panel's highlight (with Connection open, Local kept it: two tabs looked
+// selected). The rules after the card's restore the panel's look, each just above the rule it
+// answers (the new look merges its classes into the list module's at runtime, so the elements
+// carry both). What outranked the panel's look before still does: the name's colour on hover,
+// with its menu open, focused or as a drop target, and in high contrast the name's colour and the
+// active tab's underline. The name's colour rule is (0,3,0), after the card's rule of the same
+// weight, and `:where()` keeps the exceptions from adding to it.
 function patchNewLookPanelCss(css: string, jsCode: string): { patched: string; count: number } {
   const dropdown = jsCode.match(/dropdown:"(dropdown_\w+)"/)?.[1];
-  const content = jsCode.match(/[\w$]+=\{[^}]*sessionItem:"sessionItem_\w+"[^}]*\}/)?.[0].match(/\bcontent:"(content_\w+)"/)?.[1];
+  const listModule = jsCode.match(/[\w$]+=\{[^}]*sessionItem:"sessionItem_\w+"[^}]*\}/)?.[0];
+  const listClass = (k: string) => listModule?.match(new RegExp(`\\b${k}:"(${k}_\\w+)"`))?.[1];
+  const content = listClass("content");
   if (!dropdown || !content) {
     console.log("  Could not find the panel or sessions list CSS classes");
     return { patched: css, count: 0 };
   }
   const P = `.${dropdown}`.repeat(4);
-  const rules =
+  const P3 = `.${dropdown}`.repeat(3);
+  const P2 = `.${dropdown}`.repeat(2);
+  // [selector, declarations]; `{name}` is that sessions-list class. The weights are the selectors'.
+  const listRules: [string, string][] = [
+    [`${P3} .{groupHeader}~.{sessionItem}`, "padding-left:24px"], // (0,5,0) over the card's 8px (0,4,0)
+    [`${P3} .{groupHeader}`, "height:28px"], // (0,4,0) over (0,3,0)
+    [`${P3} .{groupName}`, "font-size:inherit;font-weight:400"], // (0,4,0) over (0,3,0)
+    [`:where(body:not(.vscode-high-contrast)) ${P2} .{groupName}:where(:not(.{dropTarget} *))`,
+      "color:var(--vscode-foreground)"], // (0,3,0), after the card's (0,3,0)
+    [`body:not(.vscode-high-contrast) ${P2} .{tab}.{tabActive}`, "box-shadow:none"], // (0,5,1) over (0,5,0)
+  ];
+  let rules =
     "\n/* cce-patch: the new look's sessions card as the side panel */" +
     `\n${P}{inset:auto !important;margin:0;border:0;border-left:${PANEL_BORDER};border-radius:0;` +
     `background-image:none;box-shadow:none;animation:none;width:${PANEL_WIDTH}}` +
     `\n${P} .${content}{max-height:none}`;
-  console.log("  Added the new look's panel overrides");
+  const skipped: string[] = [];
+  for (const [template, declarations] of listRules) {
+    const missing = [...template.matchAll(/\{(\w+)\}/g)].map((m) => m[1]).filter((k) => !listClass(k));
+    if (missing.length > 0) { skipped.push(...missing); continue; }
+    rules += `\n${template.replace(/\{(\w+)\}/g, (_m, k) => listClass(k)!)}{${declarations}}`;
+  }
+  console.log(
+    "  Added the new look's panel overrides" +
+    (skipped.length ? ` (skipped rules for missing classes: ${[...new Set(skipped)].join(", ")})` : "")
+  );
   return { patched: css + rules, count: 1 };
 }
 
