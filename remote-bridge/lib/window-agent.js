@@ -1208,7 +1208,11 @@ class WindowAgent extends EventEmitter {
     return this._sessionOf(comms, channelId, this._channelAt(comms, channelId));
   }
 
-  /** Every channel of the window: the running ones of every comms first, then the launching ones. @returns {ChannelRef[]} */
+  /**
+   * Every channel of the window: the running ones of every comms first, then the launching ones. Leaves out a session
+   * the host resumed ahead of time that no webview has taken yet (see _resumedAhead), as the host's own lists do.
+   * @returns {ChannelRef[]}
+   */
   _allChannels() {
     /** @type {ChannelRef[]} */
     const out = [];
@@ -1216,11 +1220,26 @@ class WindowAgent extends EventEmitter {
     for (const field of ['channels', 'pendingChannels']) {
       for (const comms of list) {
         for (const [channelId, channel] of entriesOf(guard(() => comms[field]))) {
-          if (isText(channelId)) out.push({ comms, channelId, channel, key: this._channelKey(comms, channelId) });
+          if (isText(channelId) && !this._resumedAhead(comms, channelId)) {
+            out.push({ comms, channelId, channel, key: this._channelKey(comms, channelId) });
+          }
         }
       }
     }
     return out;
+  }
+
+  /**
+   * Whether the channel is a session the host resumed before VS Code showed it (2.1.339+, behind a flag): the comms'
+   * `startedChat` with a session in `launch.resume`. Until a webview takes the chat, the host holds what it would tell
+   * the webview and leaves the chat out of its lists of sessions with a channel, and it closes the chat after two
+   * minutes. So a phone's message opens the session instead, and goes to the chat once VS Code took it. A start-up
+   * chat (a `startedChat` with no session to resume) is a channel like any other.
+   * @param {any} comms @param {string} channelId
+   */
+  _resumedAhead(comms, channelId) {
+    const started = guard(() => comms.startedChat);
+    return isRecord(started) && started.channelId === channelId && isText(guard(() => started.launch.resume));
   }
 
   /** @param {unknown} sessionId */

@@ -2010,6 +2010,39 @@ describe("interrupt and open", () => {
     expect([...sidebar.received, ...tab.received]).toEqual([]);
   });
 
+  // 2.1.339 (behind the flags tengu_merry_umbrella and tengu_sunny_coral): the host can resume a listed session before
+  // VS Code shows it. Its `startedChat` names that channel, and `launch.resume` names the session. Until a webview
+  // takes the chat, the host leaves it out of its own lists of sessions with a channel and holds what it would tell
+  // the webview. It closes the chat after two minutes.
+  test("a session the host resumed ahead of time is not running until VS Code takes its chat; a message opens it", async () => {
+    const { agent, vscode, sidebar, tab } = windowWith({ channelWaitMs: 1000 });
+    await agent.refreshProject();
+    const stopped = sessionOf(agent.project(), "s3");
+    expect(stopped.live).toBe(false);
+    tab.openChannel("c3", "s3", { pending: true });
+    (tab as any).startedChat = { channelId: "c3", launch: { channelId: "c3", resume: "s3" } };
+    await agent.refreshProject();
+    expect(sessionOf(agent.project(), "s3")).toEqual(stopped);
+    await expect(agent.interrupt("s3")).rejects.toThrow("not_running");
+    // The message opens s3 where the user keeps Claude Code; the webview that shows it takes the chat started ahead.
+    vscode.commands.onCommand = () => void setTimeout(() => ((tab as any).startedChat = undefined), 50);
+    const sent = await agent.send("s3", "hi");
+    expect(vscode.commands.calls).toEqual([editorOpen("s3", HONOR_LOCATION)]);
+    expect(sent).toEqual({ session: "s3", uuid: expect.stringMatching(UUID) });
+    expect(tab.received.map((m) => [m.type, m.channelId])).toEqual([["io_message", "c3"]]);
+    expect(sidebar.received).toEqual([]);
+  });
+
+  test("a start-up chat (started ahead without a session to resume) is a channel like any other", async () => {
+    const { agent, sidebar } = windowWith();
+    (sidebar as any).startedChat = { channelId: "c1", launch: { channelId: "c1" } };
+    await agent.refreshProject();
+    sidebar.emit("c1", init("s1"));
+    expect(sessionOf(agent.project(), "s1")).toMatchObject({ live: true, state: "running" });
+    await agent.interrupt("s1");
+    expect(sidebar.received).toEqual([{ type: "interrupt_claude", channelId: "c1" }]);
+  });
+
   test("open and openClaude open where the user keeps Claude Code, without changing it; a failing command rejects open_failed", async () => {
     const { agent, vscode } = windowWith();
     await agent.open("s3");
