@@ -135,9 +135,13 @@ describe("classifyPending: tools", () => {
     }
   });
 
-  test("reason is the request's reason, else the hook's", () => {
+  test("reason is the request's reason, else the tool's warning, else the hook's", () => {
     expect(classifyPending(toolRequest("Bash", BASH_INPUT, { reason: "Claude wants to run tests", hookReason: "a hook" }), NOW)!.reason).toBe("Claude wants to run tests");
     expect(classifyPending(toolRequest("Bash", BASH_INPUT, { hookReason: "a hook asked" }), NOW)!.reason).toBe("a hook asked");
+    // 2.1.339: the tool's own warning, which VS Code shows where a reason goes when there is none.
+    expect(classifyPending(toolRequest("Bash", BASH_INPUT, { reason: "Claude wants to run tests", toolWarning: "a warning" }), NOW)!.reason).toBe("Claude wants to run tests");
+    expect(classifyPending(toolRequest("Bash", BASH_INPUT, { toolWarning: "a warning", hookReason: "a hook asked" }), NOW)!.reason).toBe("a warning");
+    expect(classifyPending(toolRequest("Bash", BASH_INPUT, { toolWarning: 42, hookReason: "a hook asked" }), NOW)!.reason).toBe("a hook asked");
     expect(classifyPending(toolRequest("Bash", BASH_INPUT), NOW)).not.toHaveProperty("reason");
   });
 

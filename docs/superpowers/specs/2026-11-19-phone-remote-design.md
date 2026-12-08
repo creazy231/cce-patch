@@ -109,7 +109,8 @@ The extension host (`extension.js`) owns the Claude CLI processes. The chat UI
     `--include-partial-messages`)).
   - `{type:"request", channelId, requestId, request}` with `request.type` of
     `tool_permission_request` (`toolName, inputs, suggestions, toolUseId,
-    defaultToNo, suppressAlwaysAllowRule, reason, hookReason, agentId`) or
+    defaultToNo, suppressAlwaysAllowRule, reason, hookReason, agentId`; 2.1.339
+    adds `toolWarning`, shown where a reason goes) or
     `user_dialog_request` (`dialogKind, payload, toolUseID`).
   - `{type:"cancel_request", targetRequestId}`: the webview aborts that request's
     UI (it's how the CLI withdraws a prompt).

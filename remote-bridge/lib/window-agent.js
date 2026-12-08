@@ -218,11 +218,18 @@ function isChromeTool(name) {
 /**
  * Whether the prompt carries a sign that Claude Code wants a person to answer it: `defaultToNo` (the auto-mode
  * safety check blocked the action or had no verdict, or another safety check asks), the words of a safety check
- * (`reason`), a hook that asked (`hookReason`), or `personOnly`, should a host ever pass it on.
+ * (`reason`), the tool's own warning (`toolWarning`, 2.1.339+, which VS Code shows where a reason goes), a hook
+ * that asked (`hookReason`), or `personOnly`, should a host ever pass it on.
  * @param {Record<string, any>} request
  */
 function wantsPerson(request) {
-  return request.defaultToNo === true || request.personOnly === true || isText(request.reason) || isText(request.hookReason);
+  return (
+    request.defaultToNo === true ||
+    request.personOnly === true ||
+    isText(request.reason) ||
+    isText(request.toolWarning) ||
+    isText(request.hookReason)
+  );
 }
 
 /** @param {unknown} rule  one rule of an `addRules` suggestion: a site, never every site */

@@ -40,7 +40,7 @@ The extension has its own auto-allow for Claude in Chrome tools (`chromeToolsAut
 **What the window agent does with a prompt.** It acts only on a host→webview `request` whose inner request meets all of these:
 - `type` is `tool_permission_request`;
 - the tool is one of Claude in Chrome's: `mcp__claude-in-chrome__<tool>`, where `<tool>` is not empty and has no `__` (a server named `claude-in-chrome__x` doesn't pass);
-- nothing marks it for a person: no `defaultToNo: true`, no `personOnly: true`, no `reason` (a safety check's words, such as a file upload's), no `hookReason` (a hook that asked);
+- nothing marks it for a person: no `defaultToNo: true`, no `personOnly: true`, no `reason` (a safety check's words, such as a file upload's), no `toolWarning` (the tool's own warning, Claude Code 2.1.339+, which VS Code shows where a reason goes), no `hookReason` (a hook that asked);
 - the switch is on, read afresh from the state file as the prompt passes;
 - `classifyPending` reads it as a tool prompt.
 

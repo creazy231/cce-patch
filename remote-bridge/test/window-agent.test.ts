@@ -2802,11 +2802,13 @@ describe("Claude in Chrome auto-accept", () => {
     const { agent, sidebar, events } = windowWith();
     agent.chromeAutoAccept = () => true;
     // defaultToNo: the auto-mode safety check blocked the action, had no verdict, or another safety check asks;
-    // reason: a safety check's own words (a file upload, say); hookReason: a hook asked; personOnly, should a host pass it on.
+    // reason: a safety check's own words (a file upload, say); toolWarning: the tool's own warning, which VS Code shows
+    // where a reason goes (2.1.339); hookReason: a hook asked; personOnly, should a host pass it on.
     const flags: Array<Record<string, unknown>> = [
       { defaultToNo: true, suppressAlwaysAllowRule: true, suggestions: [] },
       { personOnly: true },
       { reason: "Claude wants to upload a file to example.com — approval must come from the user" },
+      { toolWarning: "This page asks for a payment" },
       { hookReason: "A PreToolUse hook asked for confirmation" },
     ];
     const asked = flags.flatMap((flag) => [chromeNavigate, chromeSite].map((request) => sidebar.requestPermission("c1", { ...request, ...flag })));

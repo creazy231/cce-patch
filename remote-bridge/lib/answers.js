@@ -60,11 +60,13 @@ function asObject(value) {
 }
 
 /**
+ * The words VS Code shows with the prompt: a safety check's `reason`, else the tool's own `toolWarning` (2.1.339+,
+ * shown in the reason's place), else the hook's.
  * @param {Record<string, any>} request
  * @returns {string | undefined}
  */
 function reasonOf(request) {
-  return [request.reason, request.hookReason].find(isText);
+  return [request.reason, request.toolWarning, request.hookReason].find(isText);
 }
 
 /** The label of the "always" button: edits for the session when that is all the suggestion does. @param {any[]} suggestions */
