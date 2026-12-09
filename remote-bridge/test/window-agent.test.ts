@@ -106,6 +106,23 @@ const edit = {
   toolUseId: "toolu_03",
 };
 const dialog = { type: "user_dialog_request", dialogKind: "auto_mode_server_fallback", payload: { model: "claude-test" }, toolUseID: "toolu_04" };
+// 2.1.340: a line Claude offers for the user's claude.ai preferences. The webview holds the card beside the message box
+// (`holdAcornLine`), outside its prompts; the request stays open until the card is answered or dropped.
+const preferenceCard = {
+  type: "user_dialog_request",
+  dialogKind: "acorn_line",
+  payload: {
+    offer_id: "offer-1",
+    state: "offered",
+    title: "Remember this?",
+    body: "Claude can add this line to your preferences on claude.ai.",
+    line: "Use pnpm, not npm.",
+    actions: [
+      { id: "save", label: "Save", style: "primary" },
+      { id: "decline", label: "No thanks" },
+    ],
+  },
+};
 const allowBash = { type: "tool_permission_response", result: { behavior: "allow", updatedInput: bash.inputs, updatedPermissions: [] } };
 
 // ---- the window of the brief: the sidebar holds s1 on c1, a tab holds s2 on c2, s3 is listed without a channel ----
@@ -1157,6 +1174,16 @@ describe("attention", () => {
       sidebar.emit("c1", init("s1"));
       sidebar.emit("c1", turnEnd("s1", "r-2", "all set"));
       expect(dones(attention)).toEqual([{ kind: "done", session: "s1", title: "Fix the flaky test", isError: false, durationMs: 2344, text: "all set" }]);
+    });
+
+    test("a preference card still open when a turn ends is no prompt: nothing waits, and the session is done", async () => {
+      const { sidebar, attention } = await listedWindow();
+      sidebar.emit("c1", init("s1"));
+      sidebar.requestPermission("c1", preferenceCard);
+      expect(waitings(attention)).toEqual([]);
+      expect(opens(attention)).toEqual([]);
+      sidebar.emit("c1", turnEnd("s1", "r-1", "Noted."));
+      expect(dones(attention)).toEqual([{ kind: "done", session: "s1", title: "Fix the flaky test", isError: false, durationMs: 2344, text: "Noted." }]);
     });
 
     test("a channel that closes takes the done it owed with it: the session opened again starts afresh", async () => {

@@ -17,6 +17,9 @@ const KEEP_PLANNING = 'User chose to stay in plan mode and continue planning';
 
 const ASK_USER_QUESTION = 'AskUserQuestion';
 const EXIT_PLAN_MODE = 'ExitPlanMode';
+// 2.1.340: a line Claude offers for the user's claude.ai preferences. The webview holds it as a card beside the
+// message box (`holdAcornLine`), outside the prompts it shows, and the session waits on nothing.
+const PREFERENCE_CARD = 'acorn_line';
 const ALWAYS_LABEL = "Yes, and don't ask again";
 const ALWAYS_LABEL_EDITS = 'Yes, allow all edits this session';
 
@@ -77,7 +80,7 @@ function alwaysLabelOf(suggestions) {
 
 /**
  * A `request` message of the host as a prompt for the phone, or null when it is not one the phone
- * can answer (another request type, no request id, no tool name).
+ * can answer (another request type, no request id, no tool name) or not a prompt at all (a preference card).
  *
  * `kind`: `AskUserQuestion` is a question, `ExitPlanMode` a plan, any other tool a tool, and a
  * `user_dialog_request` a dialog (whose `dialogKind` is also its `toolName`, and whose `payload`
@@ -95,7 +98,7 @@ function classifyPending(requestMsg, now = Date.now()) {
   /** @type {Pending} */
   let pending;
   if (request.type === 'user_dialog_request') {
-    if (!isText(request.dialogKind)) return null;
+    if (!isText(request.dialogKind) || request.dialogKind === PREFERENCE_CARD) return null;
     pending = {
       requestId,
       kind: 'dialog',

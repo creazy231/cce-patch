@@ -334,7 +334,7 @@ State it keeps (memory only):
   the channels' sessions, so a prompt that waits when remote access is turned on can
   be answered, and it still answers the Connection tab.
 - **Pending prompts per session**: from `request` messages
-  (`tool_permission_request`, `user_dialog_request`). Removed on the webview's
+  (`tool_permission_request`, `user_dialog_request` but a preference card). Removed on the webview's
   `response`, on a host `cancel_request`, on `close_channel`, or when the phone
   answers.
 - **Turn state per session**: `system/init` → running, `result` → idle, plus
@@ -599,7 +599,9 @@ whether a request was carried out, so the app says "not confirmed", never "not s
 suggestions?, canAlwaysAllow, alwaysLabel?, reason?, createdAt, dialogKind?}`.
 `kind` is set by the bridge: `AskUserQuestion` → question, `ExitPlanMode` → plan,
 other tools → tool, `user_dialog_request` → dialog (shown as "answer in VS Code",
-with Cancel).
+with Cancel). One dialog kind is no prompt: 2.1.340's preference card (`acorn_line`, a
+line Claude offers for the user's claude.ai preferences), which the webview holds
+beside the message box, outside its prompts, while the session waits on nothing.
 
 Pairing: `newPairingCode()` makes an 8-character code from
 `ABCDEFGHJKMNPQRSTUVWXYZ23456789` (shown as `XXXX-XXXX`), valid 10 min, single use,

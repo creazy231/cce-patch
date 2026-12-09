@@ -28,6 +28,29 @@ const dialogRequest = (request: Record<string, unknown> = {}, requestId = "r-2")
   request: { type: "user_dialog_request", dialogKind: "auto_mode_server_fallback", payload: { model: "claude-test" }, toolUseID: "toolu_02", ...request },
 });
 
+// 2.1.340: a line Claude offers for the user's claude.ai preferences (`acorn_line`), with the fields the webview's
+// card reads. The webview holds it beside the message box (`holdAcornLine`), outside the prompts it shows.
+const preferenceCard = (requestId = "r-4") => ({
+  type: "request",
+  channelId: "ch-1",
+  requestId,
+  request: {
+    type: "user_dialog_request",
+    dialogKind: "acorn_line",
+    payload: {
+      offer_id: "offer-1",
+      state: "offered",
+      title: "Remember this?",
+      body: "Claude can add this line to your preferences on claude.ai.",
+      line: "Use pnpm, not npm.",
+      actions: [
+        { id: "save", label: "Save", style: "primary" },
+        { id: "decline", label: "No thanks" },
+      ],
+    },
+  },
+});
+
 const BASH_INPUT = { command: "npm test", description: "Run tests" };
 const BASH_RULE = { type: "addRules", rules: [{ toolName: "Bash", ruleContent: "npm test:*" }], behavior: "allow", destination: "localSettings" };
 const ACCEPT_EDITS = { type: "setMode", mode: "acceptEdits", destination: "session" };
@@ -265,6 +288,10 @@ describe("classifyPending: what is not a prompt", () => {
       "request",
     ];
     for (const message of cases) expect(classifyPending(message as any, NOW)).toBeNull();
+  });
+
+  test("a preference card (acorn_line) is not a prompt: VS Code holds it beside the message box, and the session waits on nothing", () => {
+    expect(classifyPending(preferenceCard(), NOW)).toBeNull();
   });
 });
 
