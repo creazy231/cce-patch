@@ -42,6 +42,8 @@ export interface GateState {
   /** Notifications sent, keyed by event, with when. */
   notified: Record<string, string>;
   lastRun?: { at: string; summary: string };
+  /** Since when the patcher has had uncommitted changes, which keep the gate waiting. */
+  pausedSince?: string;
 }
 
 export function emptyState(): GateState {

@@ -205,6 +205,7 @@ class Pass {
 
 /** One pass over every gated editor; returns a one-line summary (also kept in `state.lastRun`). */
 export async function runGate(deps: GateDeps, state: GateState): Promise<string> {
+  delete state.pausedSince;
   const pass = new Pass(deps, state);
   const lines: string[] = [];
   for (const e of deps.editors()) {
@@ -218,6 +219,22 @@ export async function runGate(deps: GateDeps, state: GateState): Promise<string>
   const summary = lines.join("; ") || "no gated editor with Claude Code";
   state.lastRun = { at: pass.at, summary };
   return summary;
+}
+
+const PAUSE_NOTICE_AFTER = 24 * 3600_000;
+
+/**
+ * The patcher has uncommitted changes, so the gate does nothing: it never patches with a
+ * half-edited patcher. While someone works on it that's right; left for a day, new versions
+ * would wait unseen, so it is said once.
+ */
+export function pauseForEdits(state: GateState, dirty: string[], now: Date, notify: (subtitle: string, message: string) => void): void {
+  state.pausedSince ??= now.toISOString();
+  const key = `paused:${state.pausedSince}`;
+  if (now.getTime() - Date.parse(state.pausedSince) < PAUSE_NOTICE_AFTER || state.notified[key]) return;
+  const files = `${dirty.slice(0, 3).join(", ")}${dirty.length > 3 ? " …" : ""}`;
+  notify("Update-Schleuse pausiert", `Der Patcher hat nicht committete Änderungen (${files}). Neue Claude-Code-Versionen warten, bis sie committet sind.`);
+  state.notified[key] = now.toISOString();
 }
 
 /**

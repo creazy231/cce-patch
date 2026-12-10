@@ -3,7 +3,7 @@ import { describe, expect, test } from "bun:test";
 import type { PatchReport } from "../../patch.ts";
 import type { CheckResult, Source } from "../lib/check.ts";
 import type { GatedEditor, Installed } from "../lib/editors.ts";
-import { pinEditor, runGate, type GateDeps } from "../lib/gate.ts";
+import { pauseForEdits, pinEditor, runGate, type GateDeps } from "../lib/gate.ts";
 import { emptyState, type GateState } from "../lib/state.ts";
 
 const EDITOR: GatedEditor = { key: "insiders", label: "VS Code Insiders", extDir: "/ext", cli: "/bin/code", cliArgs: [], appVersion: "1.151.0" };
@@ -287,5 +287,32 @@ describe("pinEditor", () => {
     const w = new World();
     expect(await pinEditor(w.deps(), emptyState(), EDITOR)).toContain("already pinned");
     expect(w.calls).toEqual([]);
+  });
+});
+
+describe("pauseForEdits", () => {
+  const notes: string[] = [];
+  const note = (subtitle: string, message: string) => notes.push(`${subtitle} | ${message}`);
+  const at = (h: number) => new Date(Date.parse("2026-12-10T08:00:00Z") + h * 3600_000);
+
+  test("waits quietly for a day, then says so once; a full pass ends the pause", async () => {
+    notes.length = 0;
+    const state = checkedState();
+    pauseForEdits(state, ["patch.ts"], at(0), note);
+    pauseForEdits(state, ["patch.ts"], at(23), note);
+    expect(state.pausedSince).toBe(at(0).toISOString());
+    expect(notes).toEqual([]);
+
+    pauseForEdits(state, ["patch.ts", "remote-bridge/bridge.js", "update-gate/update.ts", "update-gate/lib/gate.ts"], at(25), note);
+    pauseForEdits(state, ["patch.ts"], at(30), note);
+    expect(notes).toEqual([
+      "Update-Schleuse pausiert | Der Patcher hat nicht committete Änderungen (patch.ts, remote-bridge/bridge.js, update-gate/update.ts …). Neue Claude-Code-Versionen warten, bis sie committet sind.",
+    ]);
+
+    await new World().run(state);
+    expect(state.pausedSince).toBeUndefined();
+    pauseForEdits(state, ["patch.ts"], at(40), note);
+    expect(state.pausedSince).toBe(at(40).toISOString());
+    expect(notes.length).toBe(1);
   });
 });

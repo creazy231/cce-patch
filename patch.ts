@@ -39,6 +39,7 @@ import {
   turnChromeAutoAcceptOff,
   turnRemoteAccessOff,
 } from "./remote-bridge/install.ts";
+import { agentInstalled, uninstallAgent } from "./update-gate/lib/agent.ts";
 
 export const EDITOR_CONFIGS = [
   { label: "VS Code Insiders", extDir: join(homedir(), ".vscode-insiders", "extensions") },
@@ -1669,7 +1670,20 @@ async function revertRemoteAccess() {
   await turnRemoteAccessOff();
 }
 
+/**
+ * `--revert` stops the update gate (update-gate/) first: its next run would patch the reverted
+ * editors again. Claude Code stays at the version the gate pinned.
+ */
+function stopUpdateGate() {
+  if (!agentInstalled()) return;
+  uninstallAgent();
+  console.log("Update gate: LaunchAgent stopped and removed (bun run update-gate/update.ts install-agent starts it again).");
+  console.log("Claude Code stays pinned at its version. To let VS Code update it by itself again,");
+  console.log("right-click Claude Code in the Extensions view → Auto Update.\n");
+}
+
 async function patch(revert: boolean, commitButton: boolean, remote: boolean) {
+  if (revert) stopUpdateGate();
   let editors: { label: string; dir: string }[];
   try {
     editors = findAllExtensionDirs();
@@ -1732,6 +1746,9 @@ async function patch(revert: boolean, commitButton: boolean, remote: boolean) {
     console.log("The phone remote stays off until you click \"Connect with Tailscale\" in the sessions panel's Connection tab.");
   }
   if (!revert) console.log("To revert: bun run patch.ts --revert");
+  if (!revert && !agentInstalled() && editors.some((e) => e.label.startsWith("VS Code"))) {
+    console.log("To keep Claude Code from updating past what this patch supports: bun run update-gate/update.ts install-agent");
+  }
 }
 
 // Only as the program (`bun run patch.ts`, `npx tsx patch.ts`): the tests import the patch functions.
