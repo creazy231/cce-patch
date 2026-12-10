@@ -17,6 +17,8 @@ It auto-detects and patches all installed editors (VS Code, VS Code Insiders, Cu
 
 Separately, `claude-commit/` is a small companion VS Code extension (not a patch): a **Generate Commit Message with Claude** button for the Source Control view that does what the built-in ✨ Copilot button does, answered by Claude Haiku through the user's Claude Code login. `patch.ts` installs it into the editors it patches (`--revert` removes it, `--no-commit-button` skips it). `bun run claude-commit/install.ts` manages it on its own.
 
+And `update-gate/` (macOS) keeps VS Code Insiders and VS Code on a Claude Code version the patch fits: Claude Code stays pinned, and a LaunchAgent installs a new Marketplace version only after the patch passed on it in a sandbox (every verify line, a parse of the patched bundles, a headless render of the real webview). A version that fails is held back, with a macOS notification; one that comes in some other way is patched within seconds, or rolled back to the last good one. Set up once with `bun run update-gate/update.ts install-agent`.
+
 ## Running
 
 ```bash
@@ -45,6 +47,16 @@ bun test claude-commit/test
 # phone remote tests: the bridge and the patch hooks, then the web app (npm ci first: its tests use its dependencies)
 bun test remote-bridge/test
 (cd remote-app && npm ci && bun test test && npm run build)
+
+# update gate (macOS, Bun only): one pass, what it did, a check that installs nothing, the agent
+bun run update-gate/update.ts run
+bun run update-gate/update.ts status
+bun run update-gate/update.ts check [version | --dir <folder>] [--no-remote]
+bun run update-gate/update.ts install-agent
+bun run update-gate/update.ts uninstall-agent
+
+# update gate tests
+bun test update-gate/test
 ```
 
 To try the patch without touching the installed editors, run it with `HOME` pointing at a scratch folder that holds copies of the extension (`<scratch>/.vscode-insiders/extensions/anthropic.claude-code-<version>-darwin-arm64/` with `extension.js`, `webview/index.js`, `webview/index.css`, `package.json`): `HOME=<scratch> bun run patch.ts --no-commit-button`.
@@ -53,7 +65,7 @@ After patching, restart each editor with `Reload Window`. The commit button's mo
 
 ## Architecture
 
-The patcher is a single file, `patch.ts`; the phone remote's hooks live in `remote-bridge/install.ts`, which it imports (as it imports `claude-commit/install.ts`). No build step, no dependencies beyond the runtime.
+The patcher is a single file, `patch.ts`; the phone remote's hooks live in `remote-bridge/install.ts`, which it imports (as it imports `claude-commit/install.ts`, and `update-gate/lib/agent.ts` for `--revert`). No build step, no dependencies beyond the runtime.
 
 ### Patch pipeline (executed per editor)
 
@@ -81,11 +93,38 @@ All patches operate on **minified, bundled JS/CSS** via regex and string matchin
 - Creates `.bak` backups on first run
 - Always reads from `.bak` files (the true originals) so re-running is idempotent
 - Each patch function returns `{ patched: string; count: number }` — count tracks how many substitutions were made
+- `patchOne(dir, label, revert, remote)` returns a `PatchReport`: `ok`, every verify line as `[label, ok]`, and the `failed` ones. `patch()` repeats the failed lines per editor in a summary at the end and exits with code 2. Every patch step answers to a verify line (the CLI's and the picker's effort default, and per stylesheet the sidebar, the panel look, the Connection tab and the new look's card → panel among them), and none may pass because its anchor is gone: the update gate installs on their word
+- The installed folder comes from the editor's `extensions.json` (`activeExtensionDir`: the entry for `anthropic.claude-code`, else the newest folder not in `.obsolete`, else the newest folder), not from the highest version: a pinned VSIX install has no platform suffix, and a rollback leaves the newer folder behind
+- `--revert` first stops the update gate's LaunchAgent (its next run would patch again); Claude Code stays pinned
 - `patch.ts` runs only as the program (`import.meta.main`, else the command line names it), so tests can import its functions: `test/` (synthetic row shapes in `test/fixtures/rows.ts`, never extension code)
 
 ### Key pattern-matching strategy
 
 The script finds dynamically-generated CSS class names (e.g., `overlay_abc12`, `dropdown_xyz34`) by matching CSS module object literals in the bundled JS, then uses those class names to locate and modify both JS behavior and CSS rules. This is fragile by nature — extension updates may change the bundle structure.
+
+## update-gate/ (update gate)
+
+Design: `docs/superpowers/specs/2026-12-10-update-gate-design.md` (the plan next to it). macOS (a LaunchAgent) and Bun (`Bun.Transpiler`, `Bun.serve`) only. It gates VS Code Insiders and VS Code, which get Claude Code from the Marketplace; Cursor and VSCodium (Open VSX) get the patch from `patch.ts` as before. `update.ts` is the command line; everything else is in `lib/`, every side effect of a pass behind `GateDeps` (`lib/gate.ts`), so `test/gate.test.ts` plays each case on fakes.
+
+- **Pinning.** `metadata.pinned: true` on Claude Code's entry in the editor's `extensions.json`, the flag VS Code sets itself for "Install Specific Version…" and for a VSIX: VS Code then shows updates but doesn't install them. The gate sets it in place (`pinInstalled`, the entry rewritten by a rename), never by reinstalling the same version: the CLI deletes the folder it replaces, and open windows run Claude Code from it (its `claude` binary, its webview files). A VSIX of another version lands in a folder of its own without the platform suffix (`anthropic.claude-code-<v>`), next to the old one, and the CLI writes no `.obsolete`; the gate lists the other Claude Code folders there (`markObsolete`), and VS Code deletes them at its next start. The CLI keeps an entry's pin across a later gallery install of the extension.
+- **A pass** (`update.ts run`, `runGate`). It takes the lock (`~/.cce-patch/update-gate.lock`, a dead pid's lock is taken over) and acts only on a committed patcher (`patcherStatus` in `lib/system.ts`: `git status` on `patch.ts`, `remote-bridge/`, `claude-commit/install.ts` and `update-gate/`, tests excluded; the fingerprint is the last commit that touched them; a git that fails counts as not committed). While it isn't, the gate waits, and says so once after a day (`pauseForEdits`). Then, per editor:
+  1. Wait until the installed folder is complete (VS Code may still be writing it).
+  2. Keep it patched with the current patcher. A version is checked once per patcher fingerprint. A version from outside the gate that fails goes back to the last good one, from its VSIX. A patched copy that the new patcher fails on keeps its patch.
+  3. Pin what stays.
+  4. Ask the Marketplace for the newest stable version for the Mac's platform and the editor's engine range (`lib/marketplace.ts`). Download it to `~/.cce-patch/vsix/` (validated: `extension/package.json` names it) and check it. If it passed, install it with the editor's CLI in a clean environment (`installVsix`), patch it, and confirm the patched files are byte-identical to the sandbox's. If it failed, hold it until the patcher's fingerprint changes or a newer version comes.
+- **The check** (`checkSource`, `lib/check.ts`). A sandbox under `~/.cce-patch/` holds only the files the patch reads, from the VSIX or from a folder's `.bak` originals. `patchOne` patches it with the installed copy's feature set: phone remote when `cce-remote/` is there. It fails on a failed verify line, on a patched bundle `Bun.Transpiler` can't parse, or on the smoke test.
+- **The smoke test** (`lib/smoke.ts`). It renders the real webview in headless Chrome (or Chromium, Brave, Edge; `CCE_SMOKE_BROWSER`) over the DevTools protocol. Booted with a stub `acquireVsCodeApi`, the original and the patched page are compared in the default look and the new look:
+  - the page starts, with no new error;
+  - the panel is docked (`.cce-sash`, `position: relative`, the chat laid out as a row);
+  - the Connection tab is there;
+  - the real session row is rendered through five names found in the original bundle: `sessionRowNames` from `patch.ts`, `busy=X(!1)`, `static fromServer(…new X(` and `X.createRoot(`. Its dot must follow idle → seen, busy → running, stopped → done, viewed → seen, permission → waiting.
+
+  A part that can't run (no browser, names not found, the original itself broken) is a warning, never a failure.
+- **State** is `~/.cce-patch/update-gate.json` (`CCE_PATCH_HOME` moves it). Per editor it holds the good and the held version, the checks per `version@fingerprint` with the sandbox's output hashes, and what was notified. **Notifications** go through `osascript`, titled "Claude Code", in German, once per event. **Log**: `~/Library/Logs/cce-patch/update-gate.log` (the agent's stdout; renamed to `.1` past 5 MB).
+- **The agent** (`lib/agent.ts`) is `~/Library/LaunchAgents/local.cce-patch.update-gate.plist`. It runs the absolute `bun` path with `RunAtLoad`, hourly, and `ThrottleInterval` 30. Its `WatchPaths` are each gated editor's extensions folder and its `extensions.json`, plus this repo's `.git/logs/HEAD`: a commit can let a held version in.
+  - `install-agent` refuses with an uncommitted patcher, runs one pass (which pins in place), then loads the agent.
+  - `uninstall-agent` and `patch.ts --revert` boot it out and delete the plist. Claude Code stays pinned; to undo that, right-click Claude Code in the Extensions view → Auto Update.
+- **Tests**: `bun test update-gate/test`. Every side effect is faked; two smoke tests run a real browser on synthetic bundles and are skipped without one; the CLI runs in an empty home. For an end-to-end run, use the editor's CLI with `--user-data-dir` and `--extensions-dir` in a scratch folder and `CCE_PATCH_HOME` there, never the real profile.
 
 ## claude-commit/ (commit message button)
 

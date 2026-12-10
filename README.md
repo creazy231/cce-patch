@@ -79,6 +79,17 @@ When Claude uses Chrome from VS Code, it asks twice: once for the browser tool, 
 - **Turning it off.** Every window stops answering at once. A site already allowed in a session stays allowed in that session, as if you had picked "always allow this site" yourself. `--revert` turns the switch off too.
 - **The log.** Claude Code's output channel logs each answer (`Claude in Chrome auto-accept allowed <tool>`). It also logs when a window starts with the switch on, and every time the switch is turned on or off.
 
+### Update Gate (macOS)
+
+Claude Code updates almost daily, and an update can move the code the patch hooks into. The update gate keeps you on a version the patch fits:
+
+- **Claude Code stays pinned.** VS Code shows new versions but doesn't install them by itself.
+- **A new version goes in only after it passed.** A background job (a LaunchAgent) checks the Marketplace every hour. It patches each new version in a sandbox first: every verify line must pass, the patched code must parse, and the real Claude Code view is rendered headless in Chrome and compared with the original (panel, Connection tab, status dots).
+- **Then it tells you.** If everything passed, it installs and patches the version and says "Claude Code 2.1.342 ist bereit": reload the windows. If not, you stay on your version and get "Claude Code 2.1.342 zurückgehalten: Status-Punkte"; the version goes through by itself once the patcher is fixed and committed.
+- **A version that comes in another way** (the Update button in the Extensions view, say) is checked within seconds. It's patched if it passes; otherwise you're put back on the last good one.
+
+It looks after VS Code Insiders and VS Code; Cursor and VSCodium are patched by `patch.ts` as before.
+
 ### Multi-Editor Support
 
 Automatically detects and patches **all installed editors** in a single run:
@@ -140,6 +151,29 @@ npx tsx patch.ts
 npx tsx patch.ts --revert
 ```
 
+### Update Gate (macOS, Bun)
+
+```bash
+# Once: pin Claude Code where it is and start the background job
+bun run update-gate/update.ts install-agent
+
+# What's installed, held back, and how the last run went
+bun run update-gate/update.ts status
+
+# Check a version without installing it (default: the newest), or a Claude Code folder
+bun run update-gate/update.ts check
+bun run update-gate/update.ts check 2.1.342
+bun run update-gate/update.ts check --dir ~/.vscode-insiders/extensions/anthropic.claude-code-2.1.341
+
+# One pass right now (the job runs it hourly, at login, when extensions change and after commits here)
+bun run update-gate/update.ts run
+
+# Stop the background job (Claude Code stays pinned)
+bun run update-gate/update.ts uninstall-agent
+```
+
+The log is `~/Library/Logs/cce-patch/update-gate.log`, the state `~/.cce-patch/update-gate.json`. The gate only patches with a committed patcher: while `patch.ts` or `remote-bridge/` has uncommitted changes, it waits (and says so after a day). `bun run patch.ts --revert` stops the job as well. To let VS Code update Claude Code by itself again, right-click Claude Code in the Extensions view and turn on **Auto Update**.
+
 ### After Patching
 
 Restart each patched editor to apply changes:
@@ -185,7 +219,7 @@ The patcher modifies three files inside each editor's Claude Code extension dire
 - **Backups** are created automatically on first run (`.bak` files alongside each original)
 - **Revert** restores the exact original files from backup and deletes `cce-remote/`. If the phone remote is on, it also turns it off and turns `tailscale serve` off for its port (when Tailscale doesn't answer within 20 s, it prints the command to run). It looks at serve only while remote access is on: a serve left on after remote access was turned off (a turn-off that failed, which the Connection tab reports) survives a revert, so run `tailscale serve --https=47821 off` yourself. It also turns the Claude in Chrome switch off. `~/.cce-remote/` stays, with your paired phones and the phone app address; delete it to forget them
 - **Idempotent** — re-running the patch always reads from the original backup, so it's safe to run multiple times
-- **No network access** — the script only reads and writes local files (and `--revert` asks the local Tailscale CLI to turn `tailscale serve` off)
+- **No network access** — the script only reads and writes local files (and `--revert` asks the local Tailscale CLI to turn `tailscale serve` off). The update gate, if you install it, asks the Visual Studio Marketplace for Claude Code's versions and downloads them from there
 - **Fails closed** — when an extension update moves code the patch hooks into, that part is skipped and reported as `FAIL`; the rest of the extension keeps working. The phone remote listens (on 127.0.0.1:47821 only) only while it's turned on
 
 ---
@@ -196,7 +230,8 @@ The patcher modifies three files inside each editor's Claude Code extension dire
 |-------|---------|
 | "Claude Code extension not found" | Ensure the extension is installed in at least one supported editor |
 | Patch applied but no visible changes | Restart the editor (`Reload Window`) |
-| Extension updated and patch broke | Run the patch again — it will create fresh backups and re-patch |
+| Extension updated and patch broke | Run the patch again — it will create fresh backups and re-patch. With the update gate this doesn't reach you: the version is held back |
+| A new Claude Code version doesn't arrive | `bun run update-gate/update.ts status` shows what's held back and why; commit a fixed patcher and the version goes through by itself |
 | Want to start fresh | Run `--revert` first, then delete any `.bak` files, then re-patch |
 | Claude commit button only in the "Changes" title bar | Quit and reopen the editor once; `argv.json` changes need a full restart |
 | Claude commit button says Claude Code isn't logged in | Run `claude` in a terminal and log in, or set `claudeCommit.claudePath` |
