@@ -59,8 +59,10 @@ const BEFORE_REGEX = new Set(["return", "typeof", "instanceof", "in", "of", "new
  * (A regular expression right after `)`, as in `if(a)/b/.test(c)`, is the case this reads wrong:
  * a bracket or quote in it then throws the count off, which ends in a mismatch, so the hook is
  * skipped. The whole 2.1.220, 2.1.327 and 2.1.328 bundles scan from start to end without one.)
+ * With `atComma`, a `,` outside any bracket opened after `from` ends the scan too: the end of a
+ * property's value or an argument.
  */
-export function scanToClose(code: string, from: number, limit: number): number {
+export function scanToClose(code: string, from: number, limit: number, atComma = false): number {
   const end = Math.min(code.length, from + limit);
   const stack: string[] = []; // the closers expected; "${" is a template literal's expression
   // The last character that counts (not whitespace or a comment), and whether it ended a literal.
@@ -119,6 +121,8 @@ export function scanToClose(code: string, from: number, limit: number): number {
       }
       if (i >= end) return -1;
       afterLiteral = true;
+    } else if (atComma && c === "," && stack.length === 0) {
+      return i;
     } else if (c === "(" || c === "[" || c === "{") {
       stack.push(CLOSER[c]);
       afterLiteral = false;
@@ -519,15 +523,21 @@ const VIEW_RULES: [string, string][] = [
   [".cce-conn-device .cce-conn-btn", "min-height:22px;padding:1px 8px"],
 ];
 
-export function patchConnectionCss(css: string, jsCode: string, log: Log = console.log): Result {
+/**
+ * The Connection tab's CSS: the tab row's states on the sessions list's classes, and the view's own
+ * rules. `skipped` names the list classes the tab row's rules need that the bundle lacks (all of
+ * them when the module itself isn't found): their rules are left out.
+ */
+export function patchConnectionCss(css: string, jsCode: string, log: Log = console.log): Result & { skipped: string[] } {
   // The sessions list's CSS module: {…,segmented:"segmented_X",tab:"tab_X",…}
   const listModule = jsCode.match(/[\w$]+=\{[^}]*segmented:"segmented_\w+"[^}]*\}/)?.[0];
   const listClass = (k: string) => listModule?.match(new RegExp(`\\b${k}:"(${k}_\\w+)"`))?.[1];
   let out = "\n/* cce-patch: Connection tab (phone remote) */";
+  const skipped: string[] = [];
   if (!listModule) {
     log("  Could not find the sessions list CSS classes: the tab row's Connection states are unstyled");
+    for (const [template] of TAB_RULES) skipped.push(...[...template.matchAll(/\{(\w+)\}/g)].map((m) => m[1]));
   } else {
-    const skipped: string[] = [];
     for (const [template, declarations] of TAB_RULES) {
       const missing = [...template.matchAll(/\{(\w+)\}/g)].map((m) => m[1]).filter((k) => !listClass(k));
       if (missing.length > 0) {
@@ -540,7 +550,7 @@ export function patchConnectionCss(css: string, jsCode: string, log: Log = conso
   }
   for (const [selector, declarations] of VIEW_RULES) out += `\n${selector}{${declarations}}`;
   log("  Added Connection tab CSS");
-  return { patched: css + out, count: 1 };
+  return { patched: css + out, count: 1, skipped: [...new Set(skipped)] };
 }
 
 // ── --revert: remote access off ──

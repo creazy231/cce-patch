@@ -6,7 +6,7 @@ import { spawnSync } from "child_process";
 import { existsSync, readdirSync, readFileSync, renameSync, writeFileSync } from "fs";
 import { homedir } from "os";
 import { basename, join } from "path";
-import { activeExtensionDir } from "../../patch.ts";
+import { activeExtensionDir, isClaudeCodeFolder } from "../../patch.ts";
 import { isComplete, isPatched } from "./check.ts";
 
 export interface GatedEditor {
@@ -29,6 +29,8 @@ export interface Installed {
   patched: boolean;
   /** Patched with the phone remote (`cce-remote/`). */
   remote: boolean;
+  /** Its entry in `extensions.json`, as VS Code wrote it: a rollback puts it back (`reinstate`). */
+  entry?: unknown;
 }
 
 const GATED = [
@@ -65,30 +67,84 @@ export function installed(e: GatedEditor): Installed | undefined {
   const pkg = readJson(join(dir, "package.json")) as { version?: string } | undefined;
   const version = pkg?.version ?? basename(dir).match(/(\d+\.\d+\.\d+)/)?.[1] ?? "0.0.0";
   const entry = entryOf(readJson(join(e.extDir, "extensions.json")), dir);
-  return { dir, version, pinned: entry?.metadata?.pinned === true, patched: isPatched(dir), remote: existsSync(join(dir, "cce-remote")) };
+  return { dir, version, pinned: entry?.metadata?.pinned === true, patched: isPatched(dir), remote: existsSync(join(dir, "cce-remote")), entry };
 }
+
+const folderOf = (x: any) => x?.relativeLocation ?? basename(String(x?.location?.path ?? ""));
+const isClaude = (x: any) => String(x?.identifier?.id ?? "").toLowerCase() === "anthropic.claude-code";
 
 /** The folder's own entry in `extensions.json`, where VS Code keeps an extension's metadata. */
 function entryOf(listed: unknown, dir: string): any {
-  return Array.isArray(listed) ? listed.find((x) => (x?.relativeLocation ?? basename(String(x?.location?.path ?? ""))) === basename(dir)) : undefined;
+  return Array.isArray(listed) ? listed.find((x) => folderOf(x) === basename(dir)) : undefined;
+}
+
+/** Gives `file` its new content by a rename, as a whole: VS Code never reads half of it. */
+function writeWhole(file: string, content: string): void {
+  const tmp = `${file}.${process.pid}.tmp`;
+  writeFileSync(tmp, content);
+  renameSync(tmp, file);
+}
+
+function setPin(e: GatedEditor, dir: string, pinned: boolean): boolean {
+  const file = join(e.extDir, "extensions.json");
+  const listed = readJson(file);
+  const entry = entryOf(listed, dir);
+  if (!entry || (entry.metadata?.pinned === true) === pinned) return false;
+  entry.metadata = { ...(entry.metadata ?? {}), pinned };
+  writeWhole(file, JSON.stringify(listed));
+  return true;
 }
 
 /**
  * Pins the installed copy where it is: `metadata.pinned` on its entry in `extensions.json`, the
  * flag VS Code sets itself for "Install Specific Version…" and for a VSIX, and then doesn't
  * update past. The folder isn't touched: open windows run Claude Code from it. (Reinstalling the
- * same version from its VSIX pins too, but the CLI deletes the folder it replaces.) The file gets
- * its new content by a rename, as a whole. True when it was changed.
+ * same version from its VSIX pins too, but the CLI deletes the folder it replaces.) True when it
+ * was changed.
  */
 export function pinInstalled(e: GatedEditor, dir: string): boolean {
+  return setPin(e, dir, true);
+}
+
+/** Takes the pin off again (`uninstall-agent`, `patch.ts --revert`): VS Code updates it by itself. True when it was changed. */
+export function unpinInstalled(e: GatedEditor, dir: string): boolean {
+  return setPin(e, dir, false);
+}
+
+function readObsolete(extDir: string): Record<string, unknown> {
+  const raw = readJson(join(extDir, ".obsolete"));
+  return raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
+}
+
+/**
+ * A rollback in place: `dir`, the good version's folder, becomes the installed Claude Code again.
+ * `entry` is its entry in `extensions.json` as VS Code wrote it, saved while it was installed; it
+ * goes back in place of the Claude Code entry there, pinned. VS Code deletes a folder it replaced
+ * only at its next start (it lists it in `.obsolete`), and until they reload, open windows still
+ * run the good version from it: nothing is extracted or deleted. Written so that a run stopped
+ * halfway leaves a working editor: first the folder comes off `.obsolete`, then the entry goes
+ * back, then the other Claude Code folders go on `.obsolete`. False, with nothing written, when the
+ * folder is gone or incomplete, the entry isn't Claude Code's for this folder, or `extensions.json`
+ * lists no Claude Code (uninstalled meanwhile).
+ */
+export function reinstate(e: GatedEditor, dir: string, entry: unknown): boolean {
+  if (!isComplete(dir) || !isClaude(entry) || folderOf(entry) !== basename(dir)) return false;
   const file = join(e.extDir, "extensions.json");
   const listed = readJson(file);
-  const entry = entryOf(listed, dir);
-  if (!entry || entry.metadata?.pinned === true) return false;
-  entry.metadata = { ...(entry.metadata ?? {}), pinned: true };
-  const tmp = `${file}.${process.pid}.tmp`;
-  writeFileSync(tmp, JSON.stringify(listed));
-  renameSync(tmp, file);
+  if (!Array.isArray(listed)) return false;
+  const at = listed.findIndex(isClaude);
+  if (at === -1) return false;
+
+  const obsolete = readObsolete(e.extDir);
+  if (obsolete[basename(dir)]) {
+    delete obsolete[basename(dir)];
+    writeWhole(join(e.extDir, ".obsolete"), JSON.stringify(obsolete));
+  }
+  const saved = entry as Record<string, any>;
+  const next = listed.filter((x) => !isClaude(x));
+  next.splice(at, 0, { ...saved, metadata: { ...(saved.metadata ?? {}), pinned: true } });
+  writeWhole(file, JSON.stringify(next));
+  markObsolete(e.extDir, dir);
   return true;
 }
 
@@ -119,16 +175,14 @@ export function installVsix(e: GatedEditor, vsix: string, run: Runner = spawnRun
  * deletes them at its next start, when no window runs them anymore. The CLI leaves them behind.
  */
 export function markObsolete(extDir: string, keepDir: string): void {
-  const file = join(extDir, ".obsolete");
-  const raw = readJson(file);
-  const obsolete: Record<string, unknown> = raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
+  const obsolete = readObsolete(extDir);
   let changed = false;
   for (const folder of readdirSync(extDir)) {
-    if (!folder.startsWith("anthropic.claude-code-") || folder === basename(keepDir) || obsolete[folder]) continue;
+    if (!isClaudeCodeFolder(folder) || folder === basename(keepDir) || obsolete[folder]) continue;
     obsolete[folder] = true;
     changed = true;
   }
-  if (changed) writeFileSync(file, JSON.stringify(obsolete));
+  if (changed) writeWhole(join(extDir, ".obsolete"), JSON.stringify(obsolete));
 }
 
 /** Waits (2 s steps, up to `timeoutMs`) until the folder has what the patch needs. */

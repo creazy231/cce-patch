@@ -60,7 +60,7 @@ ${strings(o.watch, "    ")}
   <key>ThrottleInterval</key>
   <integer>30</integer>
   <key>ProcessType</key>
-  <string>Background</string>
+  <string>Standard</string>
   <key>EnvironmentVariables</key>
   <dict>
     <key>PATH</key>
@@ -91,15 +91,23 @@ export function agentLoaded(run: Launchctl = launchctl): boolean {
   return run(["print", `${domain()}/${AGENT_LABEL}`]).status === 0;
 }
 
-/** Writes the plist and (re)loads the agent; RunAtLoad starts a first run at once. */
-export function installAgent(o: AgentOptions, run: Launchctl = launchctl, home = homedir()): void {
+/**
+ * Writes the plist and (re)loads the agent; RunAtLoad starts a first run at once. A bootstrap right
+ * after a bootout can fail while launchd is still taking the old job down ("Input/output error"),
+ * so it is tried three times, a second apart.
+ */
+export function installAgent(o: AgentOptions, run: Launchctl = launchctl, home = homedir(), sleep: (ms: number) => void = Bun.sleepSync): void {
   const plist = agentPlistPath(home);
   mkdirSync(dirname(plist), { recursive: true });
   mkdirSync(dirname(o.log), { recursive: true });
   writeFileSync(plist, agentPlist(o));
   run(["bootout", `${domain()}/${AGENT_LABEL}`]); // not loaded yet: fine
-  const r = run(["bootstrap", domain(), plist]);
-  if (r.status !== 0) throw new Error(`launchctl bootstrap failed (${r.status}): ${r.output}`);
+  for (let attempt = 1; ; attempt++) {
+    const r = run(["bootstrap", domain(), plist]);
+    if (r.status === 0) return;
+    if (attempt === 3) throw new Error(`launchctl bootstrap failed (${r.status}): ${r.output}`);
+    sleep(1000);
+  }
 }
 
 /** Unloads the agent and removes its plist; false when there was none. */

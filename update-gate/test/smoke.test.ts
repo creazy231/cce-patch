@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
-import { findBrowser, findSmokeNames, judge, panelClass, smokeTest, type PageReport } from "../lib/smoke.ts";
+import { findBrowser, findSmokeNames, hostClass, judge, panelClass, smokeTest, type PageReport } from "../lib/smoke.ts";
 import { ROWS } from "../../test/fixtures/rows.ts";
 
 const SESSION = "class up{busy=J(!1);static fromServer(e,t,n,o=new up(t,n,!0)){return o}}";
@@ -33,9 +33,16 @@ describe("panelClass", () => {
   });
 });
 
+describe("hostClass", () => {
+  test("is the app layout's body, found as the patch finds it", () => {
+    expect(hostClass('var L={root:"root_a1",editorMode:"editorMode_a1",body:"body_a1",content:"content_a1",sessionBody:"sessionBody_a1"};')).toBe("body_a1");
+    expect(hostClass('var L={root:"root_a1",body:"body_a1"};')).toBeUndefined();
+  });
+});
+
 describe("judge", () => {
   const page = (over: Partial<PageReport> = {}): PageReport => ({
-    started: true, errors: [], sash: true, docked: true, rowLayout: true, connectionTab: true,
+    started: true, host: true, errors: [], sash: true, docked: true, rowLayout: true, connectionTab: true,
     row: { rendered: true, steps: [["idle, not viewed", "seen", true]] }, ...over,
   });
   const orig = page({ sash: false, docked: false, connectionTab: false, row: { rendered: true, steps: [] } });
@@ -68,6 +75,14 @@ describe("judge", () => {
     expect(judge(orig, page({ rowLayout: false }), "default", false).failed).toEqual(["panel docked in the chat (smoke)"]);
   });
 
+  test("an original that doesn't render the chat's layout makes the panel part inconclusive (the stub no longer fits)", () => {
+    const noChat = page({ host: false, sash: false, docked: false, connectionTab: false });
+    const r = judge(noChat, page({ sash: false, connectionTab: false }), "default", true);
+    expect(r.failed).toEqual([]);
+    expect(r.warnings).toContain("panel test inconclusive: the original didn't render the chat's layout");
+    expect(judge(noChat, page({ started: false }), "default", true).failed).toEqual(["webview starts (smoke)"]);
+  });
+
   test("the Connection tab, only with the remote", () => {
     expect(judge(orig, page({ connectionTab: false }), "default", true).failed).toEqual(["Connection tab shown (smoke)"]);
     expect(judge(orig, page({ connectionTab: false }), "default", false).failed).toEqual([]);
@@ -92,8 +107,8 @@ describe("judge", () => {
 // The browser plumbing, on a synthetic webview: no extension code.
 describe.skipIf(!findBrowser())("smokeTest in a real headless browser", () => {
   let sandbox = "";
-  const START = "window.CLAUDE_PANEL_STARTED=true;document.querySelector('#root').innerHTML='<div class=\"header_x\">chat</div>';";
-  const MODULE = 'var Q={overlay:"overlay_ab12",dropdown:"dropdown_ab12"};';
+  const START = "window.CLAUDE_PANEL_STARTED=true;document.querySelector('#root').innerHTML='<div class=\"body_x\"><div class=\"content_x\">chat</div></div>';";
+  const MODULE = 'var Q={overlay:"overlay_ab12",dropdown:"dropdown_ab12"},L={root:"root_x",editorMode:"editorMode_x",body:"body_x",content:"content_x",sessionBody:"sessionBody_x"};';
   const PANEL =
     "document.querySelector('#root').innerHTML='<div class=\"body_x\" style=\"display:flex;flex-direction:row\"><div class=\"content_x\">chat</div><div class=\"cce-sash\"></div><div class=\"dropdown_ab12\"><button>Local</button><button>Connection</button></div></div>';";
   beforeEach(() => {
@@ -118,5 +133,21 @@ describe.skipIf(!findBrowser())("smokeTest in a real headless browser", () => {
     const result = await smokeTest(sandbox, false);
     expect(result.failed).toEqual(["no new errors in the webview (smoke)", "panel docked in the chat (smoke)"]);
     expect(result.warnings).toContain("new error in the patched webview: Uncaught Error: patched code broke");
+  }, 60_000);
+
+  test("an original that never shows the chat's layout leaves the panel part inconclusive", async () => {
+    const loading = "window.CLAUDE_PANEL_STARTED=true;document.querySelector('#root').innerHTML='<div class=\"spinner_x\"></div>';";
+    writeFileSync(join(sandbox, "webview", "index.js.bak"), `${MODULE}${loading}`);
+    writeFileSync(join(sandbox, "webview", "index.js"), `${MODULE}${loading}`);
+    const result = await smokeTest(sandbox, true);
+    expect(result.failed).toEqual([]);
+    expect(result.warnings).toContain("panel test inconclusive: the original didn't render the chat's layout");
+  }, 60_000);
+
+  test("fails a patched webview that hangs, and still ends", async () => {
+    writeFileSync(join(sandbox, "webview", "index.js"), `${MODULE}${START}${PANEL}for(;;){}`);
+    const result = await smokeTest(sandbox, false, { commandTimeoutMs: 2000 });
+    expect(result.failed).toContain("webview starts (smoke)");
+    expect(result.warnings.some((w) => w.includes("stopped answering"))).toBe(true);
   }, 60_000);
 });

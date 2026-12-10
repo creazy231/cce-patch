@@ -27,7 +27,8 @@ describe("agentPlist", () => {
     expect(xml).toContain("<key>RunAtLoad</key>\n  <true/>");
     expect(xml).toContain("<key>StartInterval</key>\n  <integer>3600</integer>");
     expect(xml).toContain("<string>/Users/me/.vscode-insiders/extensions/extensions.json</string>");
-    expect(xml).toContain("<key>ProcessType</key>\n  <string>Background</string>");
+    // Standard, not Background: launchd throttles a background job's CPU and I/O, and the smoke test's headless browser has deadlines.
+    expect(xml).toContain("<key>ProcessType</key>\n  <string>Standard</string>");
     expect(xml).toContain("<key>PATH</key>\n    <string>/usr/bin:/bin:/usr/sbin:/sbin</string>");
     expect(xml.match(/update-gate\.log/g)?.length).toBe(2);
   });
@@ -75,8 +76,16 @@ describe("installAgent / uninstallAgent", () => {
     ]);
   });
 
-  test("a failed bootstrap throws", () => {
-    expect(() => installAgent(local(), () => ({ status: 5, output: "Bootstrap failed: 5: Input/output error" }), home)).toThrow("Bootstrap failed");
+  test("a bootstrap that fails right after the bootout is tried again; one that keeps failing throws", () => {
+    let bootstraps = 0;
+    const slept: number[] = [];
+    installAgent(local(), (args) => {
+      if (args[0] !== "bootstrap") return { status: 0, output: "" };
+      return ++bootstraps < 3 ? { status: 5, output: "Bootstrap failed: 5: Input/output error" } : { status: 0, output: "" };
+    }, home, (ms) => slept.push(ms));
+    expect(bootstraps).toBe(3);
+    expect(slept).toEqual([1000, 1000]);
+    expect(() => installAgent(local(), () => ({ status: 5, output: "Bootstrap failed: 5: Input/output error" }), home, () => {})).toThrow("Bootstrap failed");
   });
 
   test("uninstall boots it out and removes the plist; without one it does nothing", () => {

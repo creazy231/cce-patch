@@ -83,7 +83,7 @@ describe("downloadVsix", () => {
     rmSync(dir, { recursive: true, force: true });
   });
   const serve = (body: Uint8Array, headers: Record<string, string> = {}) => {
-    server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response(body, { headers }) });
+    server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response(new Blob([body as Uint8Array<ArrayBuffer>]), { headers }) });
     const urls: string[] = [];
     const fetchFn = ((url: string) => {
       urls.push(url);

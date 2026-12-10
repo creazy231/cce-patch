@@ -42,24 +42,46 @@ export interface PatcherStatus {
   fingerprint: string;
   /** Why it couldn't be told (git failed); not clean then. */
   error?: string;
+  /** Why this checkout isn't the released patcher (another branch, a rebase going on, …); not clean then. */
+  blocked?: string;
 }
 
+/** The branches whose patcher the gate rolls out. */
+const RELEASED = ["main", "master"];
+/** What git keeps in its folder while an operation is half done. */
+const IN_PROGRESS: [file: string, said: string][] = [
+  ["rebase-merge", "a rebase is going on"],
+  ["rebase-apply", "a rebase is going on"],
+  ["MERGE_HEAD", "a merge is going on"],
+  ["CHERRY_PICK_HEAD", "a cherry-pick is going on"],
+  ["REVERT_HEAD", "a revert is going on"],
+  ["BISECT_LOG", "a bisect is going on"],
+];
+
 /**
- * Whether the patcher's files are committed, and its fingerprint. The gate patches nothing with a
- * half-edited patcher, so a git that fails (say, an Xcode license not yet accepted) keeps it
- * waiting too. Outside a git checkout it counts as clean, fingerprinted by the files' contents.
+ * Whether the patcher is released, and its fingerprint: its files committed, on main (or master),
+ * with no rebase, merge, cherry-pick, revert or bisect half done. A commit on a feature branch, or
+ * one a bisect checked out, is never rolled out. A git that fails (say, an Xcode license not yet
+ * accepted) keeps the gate waiting too. Outside a git checkout it counts as released,
+ * fingerprinted by the files' contents. Git runs without optional locks: `status` then doesn't
+ * refresh the index, so it never holds `index.lock` while someone commits.
  */
 export function patcherStatus(repo: string, gitBin = GIT): PatcherStatus {
   if (!existsSync(join(repo, ".git"))) return { clean: true, dirty: [], fingerprint: contentHash(repo) };
-  const git = (...args: string[]) => spawnSync(gitBin, ["-C", repo, ...args], { encoding: "utf8", timeout: 60_000 });
+  const git = (...args: string[]) => spawnSync(gitBin, ["--no-optional-locks", "-C", repo, ...args], { encoding: "utf8", timeout: 60_000 });
   const status = git("status", "--porcelain", "--untracked-files=all", "--", ...PATHSPECS);
   if (status.status !== 0 || status.error) {
     const said = `${status.stderr ?? ""}${status.stdout ?? ""}`.trim().split("\n")[0] || status.error?.message || `exit code ${status.status}`;
     return { clean: false, dirty: [], fingerprint: "", error: `git status failed: ${said}` };
   }
   const dirty = status.stdout.split("\n").filter(Boolean).map((line) => line.slice(3).replace(/^.* -> /, ""));
+  const gitDir = git("rev-parse", "--absolute-git-dir").stdout?.trim();
+  const branch = git("symbolic-ref", "--quiet", "--short", "HEAD");
+  const blocked =
+    (gitDir ? IN_PROGRESS.find(([file]) => existsSync(join(gitDir, file)))?.[1] : undefined) ??
+    (branch.status !== 0 ? "no branch checked out (detached HEAD)" : RELEASED.includes(branch.stdout.trim()) ? undefined : `checked out: ${branch.stdout.trim()}, not main`);
   const last = git("log", "-1", "--format=%H", "--", ...PATHSPECS).stdout?.trim();
-  return { clean: dirty.length === 0, dirty, fingerprint: last || contentHash(repo) };
+  return { clean: dirty.length === 0 && !blocked, dirty, fingerprint: last || contentHash(repo), ...(blocked ? { blocked } : {}) };
 }
 
 const quote = (s: string) => `"${s.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
@@ -88,6 +110,7 @@ const FEATURES: [RegExp, string][] = [
   [/^CLI runs at effort|^effort picker/, "Effort max"],
   [/^remote bridge|^Connection/, "Handy-Fernsteuerung"],
   [/^webview starts|^no new errors|parses$/, "Webview startet nicht"],
+  [/^patcher threw/, "Patcher-Absturz"],
 ];
 
 /** "Status-Punkte, Panel-Layout": each feature once, in the order of the lines; unknown lines as they are. */

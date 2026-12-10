@@ -23,7 +23,7 @@
  * Usage: bun run patch.ts [--revert] [--no-commit-button] [--no-remote]
  */
 
-import { readFileSync, writeFileSync, existsSync, copyFileSync, readdirSync } from "fs";
+import { readFileSync, writeFileSync, existsSync, copyFileSync, readdirSync, renameSync, rmSync } from "fs";
 import { basename, join } from "path";
 import { homedir } from "os";
 import { installCommitButton } from "./claude-commit/install.ts";
@@ -71,25 +71,51 @@ function readJson(file: string): unknown {
 }
 
 /**
+ * Writes `file` as a whole: the new content goes to a file next to it, which then takes its name.
+ * A run that is stopped halfway (the update gate's, at logout) leaves the old file, never half a
+ * bundle, and never half an original in a `.bak` that every later run would patch.
+ */
+function replaceFile(file: string, write: (tmp: string) => void): void {
+  const tmp = `${file}.cce-tmp-${process.pid}`;
+  try {
+    write(tmp);
+    renameSync(tmp, file);
+  } catch (e) {
+    rmSync(tmp, { force: true });
+    throw e;
+  }
+}
+const writeWhole = (file: string, content: string) => replaceFile(file, (tmp) => writeFileSync(tmp, content, "utf-8"));
+const copyWhole = (from: string, to: string) => replaceFile(to, (tmp) => copyFileSync(from, tmp));
+
+/** A Claude Code folder: `anthropic.claude-code-<version>`, from a VSIX, or with the platform (`-darwin-arm64`). */
+export function isClaudeCodeFolder(name: string): boolean {
+  return /^anthropic\.claude-code-\d+\.\d+\.\d+(?:-[a-z0-9]+)*$/i.test(name);
+}
+
+/**
  * The Claude Code folder an editor runs: the one its `extensions.json` names. A VSIX install
  * (the update gate's, or a rollback to an older version) leaves the other versions' folders on
  * disk without marking them obsolete, so the newest folder isn't necessarily the installed one.
- * Without `extensions.json`, the newest folder that `.obsolete` doesn't list, else the newest.
+ * An `extensions.json` that lists no Claude Code means it isn't installed: an uninstall removes the
+ * entry and leaves the folder for VS Code to delete at its next start. Without a readable
+ * `extensions.json`, or when the folder it names is gone, the newest folder `.obsolete` doesn't
+ * list; a folder it lists is never taken.
  */
 export function activeExtensionDir(extDir: string): string | undefined {
   if (!existsSync(extDir)) return undefined;
   const listed = readJson(join(extDir, "extensions.json"));
   if (Array.isArray(listed)) {
-    for (const entry of listed) {
-      if (String(entry?.identifier?.id ?? "").toLowerCase() !== EXTENSION_ID) continue;
+    const entries = listed.filter((entry) => String(entry?.identifier?.id ?? "").toLowerCase() === EXTENSION_ID);
+    if (entries.length === 0) return undefined;
+    for (const entry of entries) {
       const folder = entry.relativeLocation ?? basename(String(entry.location?.path ?? entry.location?.fsPath ?? ""));
       if (folder && existsSync(join(extDir, folder))) return join(extDir, folder);
     }
   }
-  const folders = readdirSync(extDir).filter((e) => e.startsWith(`${EXTENSION_ID}-`)).sort(compareVersions);
   const obsolete = readJson(join(extDir, ".obsolete"));
-  const live = folders.filter((f) => !(obsolete && typeof obsolete === "object" && (obsolete as Record<string, unknown>)[f]));
-  const pick = live.at(-1) ?? folders.at(-1);
+  const listedObsolete = (f: string) => !!obsolete && typeof obsolete === "object" && !!(obsolete as Record<string, unknown>)[f];
+  const pick = readdirSync(extDir).filter((f) => isClaudeCodeFolder(f) && !listedObsolete(f)).sort(compareVersions).at(-1);
   return pick ? join(extDir, pick) : undefined;
 }
 
@@ -613,14 +639,21 @@ function mountPropsRange(code: string, mountEsc: string): { open: number; close:
 
 /**
  * Whether the forced mount still builds the sessions list only while the dropdown is open
- * (`localSessions:z?…:[]`, 2.1.309), looked up as the props object's own key. Undefined when
- * there is no forced mount, so the verify line fails rather than passes.
+ * (`localSessions:z?…:[]`, 2.1.309), looked up as the props object's own key: a value with an
+ * empty list for a branch of a condition, in any form (`z&&!q?…:[]`, `!z?[]:…`). Undefined when
+ * there is no forced mount or no such key (renamed: nobody knows), so the verify line fails
+ * rather than passes.
  */
 export function sessionsListGated(code: string, mountEsc: string): boolean | undefined {
   const props = mountPropsRange(code, mountEsc);
   if (!props) return undefined;
   const at = topLevelKey(code, props.open, props.close, "localSessions:");
-  return at !== -1 && /^localSessions:[\w$]+\?/.test(code.substring(at, Math.min(props.close, at + 200)));
+  if (at === -1) return undefined;
+  const from = at + "localSessions:".length;
+  const end = scanToClose(code, from, props.close - from + 1, true);
+  if (end === -1) return undefined;
+  const value = code.substring(from, end);
+  return /\?\s*\[\s*\]\s*:/.test(value) || /:\s*\[\s*\]\s*$/.test(value);
 }
 
 /**
@@ -652,6 +685,12 @@ function topLevelKey(code: string, open: number, close: number, key: string): nu
 const PANEL_WIDTH = "var(--cce-sessions-w,clamp(200px,20%,350px))";
 // The panel's divider: a VS Code side view's border.
 const PANEL_BORDER = "1px solid var(--vscode-sideBar-border,var(--vscode-panel-border,var(--app-menu-border)))";
+
+/**
+ * The app layout's CSS module: its `body` (match group 4) holds the chat's `content` (group 5) and
+ * the sessions panel, side by side once patched. The update gate's smoke test looks for the same body.
+ */
+export const APP_LAYOUT_RE = /([\w$]+)=\{root:"(root_\w+)",editorMode:"(editorMode_\w+)",body:"(body_\w+)",content:"(content_\w+)",sessionBody:"(sessionBody_\w+)"/;
 
 function patchWebviewCss(css: string, jsCode: string): { patched: string; count: number; missing: string[] } {
   let patched = css;
@@ -723,8 +762,7 @@ function patchWebviewCss(css: string, jsCode: string): { patched: string; count:
   }
 
   // Find the main app layout classes from JS
-  const appCssRe = /([\w$]+)=\{root:"(root_\w+)",editorMode:"(editorMode_\w+)",body:"(body_\w+)",content:"(content_\w+)",sessionBody:"(sessionBody_\w+)"/;
-  const appCssMatch = jsCode.match(appCssRe);
+  const appCssMatch = jsCode.match(APP_LAYOUT_RE);
 
   if (appCssMatch) {
     const bodyClass = appCssMatch[4];
@@ -771,12 +809,12 @@ function patchWebviewCss(css: string, jsCode: string): { patched: string; count:
 // tab strips are the reference), using only VS Code theme tokens so it follows any
 // theme. Everything is scoped to the panel this patch adds: the standalone Session
 // Manager view renders the same list and keeps its upstream look.
-function patchSessionsPanelCss(css: string, jsCode: string): { patched: string; count: number } {
+function patchSessionsPanelCss(css: string, jsCode: string): { patched: string; count: number; skipped: string[] } {
   const dropdown = jsCode.match(/dropdown:"(dropdown_\w+)"/)?.[1];
   const listModule = jsCode.match(/[\w$]+=\{[^}]*sessionItem:"sessionItem_\w+"[^}]*\}/)?.[0];
   if (!dropdown || !listModule) {
     console.log("  Could not find the panel or sessions list CSS classes");
-    return { patched: css, count: 0 };
+    return { patched: css, count: 0, skipped: [] };
   }
   const listClass = (k: string) => listModule.match(new RegExp(`\\b${k}:"(${k}_\\w+)"`))?.[1];
   const P = `.${dropdown}`;
@@ -839,7 +877,7 @@ function patchSessionsPanelCss(css: string, jsCode: string): { patched: string; 
     `  Added VS Code panel look + resize handle CSS` +
     (skipped.length ? ` (skipped rules for missing classes: ${[...new Set(skipped)].join(", ")})` : "")
   );
-  return { patched: css + out, count: 1 };
+  return { patched: css + out, count: 1, skipped: [...new Set(skipped)] };
 }
 
 // ── Webview CSS patches: the new look's sessions card back into the panel (newLook.css) ──
@@ -868,14 +906,14 @@ function patchSessionsPanelCss(css: string, jsCode: string): { patched: string; 
 // with its menu open, focused or as a drop target, and in high contrast the name's colour and the
 // active tab's underline. The name's colour rule is (0,3,0), after the card's rule of the same
 // weight, and `:where()` keeps the exceptions from adding to it.
-function patchNewLookPanelCss(css: string, jsCode: string): { patched: string; count: number } {
+function patchNewLookPanelCss(css: string, jsCode: string): { patched: string; count: number; skipped: string[] } {
   const dropdown = jsCode.match(/dropdown:"(dropdown_\w+)"/)?.[1];
   const listModule = jsCode.match(/[\w$]+=\{[^}]*sessionItem:"sessionItem_\w+"[^}]*\}/)?.[0];
   const listClass = (k: string) => listModule?.match(new RegExp(`\\b${k}:"(${k}_\\w+)"`))?.[1];
   const content = listClass("content");
   if (!dropdown || !content) {
     console.log("  Could not find the panel or sessions list CSS classes");
-    return { patched: css, count: 0 };
+    return { patched: css, count: 0, skipped: [] };
   }
   const P = `.${dropdown}`.repeat(4);
   const P3 = `.${dropdown}`.repeat(3);
@@ -904,7 +942,7 @@ function patchNewLookPanelCss(css: string, jsCode: string): { patched: string; c
     "  Added the new look's panel overrides" +
     (skipped.length ? ` (skipped rules for missing classes: ${[...new Set(skipped)].join(", ")})` : "")
   );
-  return { patched: css + rules, count: 1 };
+  return { patched: css + rules, count: 1, skipped: [...new Set(skipped)] };
 }
 
 // ── Webview CSS patches: session status dots ──
@@ -1388,10 +1426,19 @@ function patchExtensionJs(code: string): { patched: string; count: number } {
 }
 
 /**
+ * From this version on, every class the panel's rules name is in the bundle (checked on 2.1.340
+ * and 2.1.341), so one that is missing is a rename the patch hasn't followed (2.1.330's group
+ * indent was one) and fails its verify line. Older versions lack some (2.1.220 has no session
+ * groups): there a missing class only skips the rules that name it.
+ */
+const EVERY_CLASS_SINCE = "2.1.340";
+
+/**
  * The CSS patches for one stylesheet of the webview (`name` is its file name, for the log), and
  * the verify lines they answer to. The dot and chip rules need no anchor, so they always apply.
+ * With `everyClass`, a line fails when any class its rules name is missing (EVERY_CLASS_SINCE).
  */
-function patchStylesheet(name: string, original: string, wvJsOriginal: string, remote: boolean): { patched: string; count: number; checks: [string, boolean][] } {
+function patchStylesheet(name: string, original: string, wvJsOriginal: string, remote: boolean, everyClass: boolean): { patched: string; count: number; checks: [string, boolean][] } {
   let css = original;
   let count = 0;
   const checks: [string, boolean][] = [];
@@ -1402,12 +1449,13 @@ function patchStylesheet(name: string, original: string, wvJsOriginal: string, r
     count += result.count;
     if (check) checks.push([`${check[0]} (${name})`, check[1](result)]);
   };
+  const applied = (r: { patched: string; count: number; skipped: string[] }) => r.count > 0 && (!everyClass || r.skipped.length === 0);
   step("sidebar", (c) => patchWebviewCss(c, wvJsOriginal), ["panel styled as a sidebar", (r) => r.missing.length === 0]);
-  if (name === "newLook.css") step("new look: sessions card → panel", (c) => patchNewLookPanelCss(c, wvJsOriginal), ["new look card → panel", (r) => r.count > 0]);
-  step("panel look + resize handle", (c) => patchSessionsPanelCss(c, wvJsOriginal), ["panel look", (r) => r.count > 0]);
+  if (name === "newLook.css") step("new look: sessions card → panel", (c) => patchNewLookPanelCss(c, wvJsOriginal), ["new look card → panel", applied]);
+  step("panel look + resize handle", (c) => patchSessionsPanelCss(c, wvJsOriginal), ["panel look", applied]);
   step("status dots", patchStatusDotsCss);
   step("selection chip", patchSelectionCss);
-  if (remote) step("Connection tab", (c) => patchConnectionCss(c, wvJsOriginal), ["Connection tab style", (r) => r.count > 0]);
+  if (remote) step("Connection tab", (c) => patchConnectionCss(c, wvJsOriginal), ["Connection tab style", applied]);
   return { patched: css, count, checks };
 }
 
@@ -1444,7 +1492,7 @@ export function patchOne(extDir: string, label: string, revert: boolean, remote:
     let reverted = 0;
     for (const [src, dst] of [[extJsBak, extJs], [webviewJsBak, webviewJs], [webviewCssBak, webviewCss], [newLookCssBak, newLookCss]]) {
       if (existsSync(src)) {
-        copyFileSync(src, dst);
+        copyWhole(src, dst);
         reverted++;
         console.log(`  Reverted ${dst}`);
       }
@@ -1461,7 +1509,7 @@ export function patchOne(extDir: string, label: string, revert: boolean, remote:
   // Create backups from originals (only if backup doesn't exist yet)
   for (const [file, bak] of [[extJs, extJsBak], [webviewJs, webviewJsBak], ...stylesheets]) {
     if (!existsSync(bak)) {
-      copyFileSync(file, bak);
+      copyWhole(file, bak);
       console.log(`  Backup: ${bak}`);
     }
   }
@@ -1492,7 +1540,7 @@ export function patchOne(extDir: string, label: string, revert: boolean, remote:
   }
 
   if (extCount > 0) {
-    writeFileSync(extJs, extPatched, "utf-8");
+    writeWhole(extJs, extPatched);
     totalPatches += extCount;
   } else {
     console.log("  No extension.js patches needed.");
@@ -1564,10 +1612,12 @@ export function patchOne(extDir: string, label: string, revert: boolean, remote:
   }
 
   // 3. Patch the stylesheets: webview/index.css, and newLook.css where there is one. Before the
-  //    verify block: their checks are part of it.
+  //    verify block: their checks are part of it. Without a readable version, every class counts.
+  const version = (readJson(join(extDir, "package.json")) as { version?: unknown } | undefined)?.version;
+  const everyClass = typeof version !== "string" || compareVersions(version, EVERY_CLASS_SINCE) >= 0;
   const cssResults = stylesheets.map(([css, bak]) => ({
     file: css,
-    ...patchStylesheet(basename(css), readFileSync(bak, "utf-8"), wvJsOriginal, remote),
+    ...patchStylesheet(basename(css), readFileSync(bak, "utf-8"), wvJsOriginal, remote, everyClass),
   }));
 
   // Verify every step. The patches apply independently, so without this a failed anchor looks
@@ -1631,7 +1681,7 @@ export function patchOne(extDir: string, label: string, revert: boolean, remote:
   }
 
   if (wvJsCount > 0) {
-    writeFileSync(webviewJs, wvJsCode, "utf-8");
+    writeWhole(webviewJs, wvJsCode);
     totalPatches += wvJsCount;
   } else {
     console.log("  No JS patches applied.");
@@ -1639,7 +1689,7 @@ export function patchOne(extDir: string, label: string, revert: boolean, remote:
 
   for (const { file, patched, count } of cssResults) {
     if (count > 0) {
-      writeFileSync(file, patched, "utf-8");
+      writeWhole(file, patched);
       totalPatches += count;
     } else {
       console.log(`  No CSS patches applied to ${basename(file)}.`);
@@ -1674,16 +1724,18 @@ async function revertRemoteAccess() {
  * `--revert` stops the update gate (update-gate/) first: its next run would patch the reverted
  * editors again. Claude Code stays at the version the gate pinned.
  */
-function stopUpdateGate() {
-  if (!agentInstalled()) return;
-  uninstallAgent();
-  console.log("Update gate: LaunchAgent stopped and removed (bun run update-gate/update.ts install-agent starts it again).");
-  console.log("Claude Code stays pinned at its version. To let VS Code update it by itself again,");
-  console.log("right-click Claude Code in the Extensions view → Auto Update.\n");
+async function stopUpdateGate() {
+  const stopped = agentInstalled() && uninstallAgent();
+  // Loaded only here: the gate's modules import this file.
+  const { releasePins } = await import("./update-gate/lib/release.ts");
+  const released = releasePins();
+  if (stopped) console.log("Update gate: LaunchAgent stopped and removed (bun run update-gate/update.ts install-agent starts it again).");
+  if (released.length > 0) console.log(`Update gate: pin taken off (${released.join("; ")}): VS Code updates Claude Code by itself again.`);
+  if (stopped || released.length > 0) console.log("");
 }
 
 async function patch(revert: boolean, commitButton: boolean, remote: boolean) {
-  if (revert) stopUpdateGate();
+  if (revert) await stopUpdateGate();
   let editors: { label: string; dir: string }[];
   try {
     editors = findAllExtensionDirs();

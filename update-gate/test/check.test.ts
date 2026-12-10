@@ -71,6 +71,47 @@ describe("checkSource", () => {
     expect(result.failed).toEqual(["patched webview/index.js parses"]);
   });
 
+  test("a patcher that throws fails the check (it doesn't come back as an error every run)", async () => {
+    const src = extension(join(root, "ext"));
+    const result = await checkSource({ dir: src }, false, null, () => {
+      throw new TypeError("Cannot read properties of undefined (reading '3')");
+    });
+    expect(result).toMatchObject({ ok: false, version: "9.9.9", failed: ["patcher threw: TypeError: Cannot read properties of undefined (reading '3')"] });
+    expect(readdirSync(process.env.CCE_PATCH_HOME!)).toEqual([]);
+  });
+
+  test("a smoke failure counts when a second run sees it too; one that doesn't is a warning", async () => {
+    const src = extension(join(root, "ext"));
+    const runs = (...results: string[][]) => {
+      let n = 0;
+      return async () => ({ ran: true, failed: results[Math.min(n++, results.length - 1)], warnings: [] });
+    };
+    const flaky = await checkSource({ dir: src }, false, runs(["panel docked in the chat (smoke)"], []), () => report([]));
+    expect(flaky.ok).toBe(true);
+    expect(flaky.warnings).toEqual(["smoke: failed in one of two runs: panel docked in the chat (smoke)"]);
+    const real = await checkSource({ dir: src }, false, runs(["status dots follow the session (smoke)", "panel docked in the chat (smoke)"], ["status dots follow the session (smoke)"]), () => report([]));
+    expect(real).toMatchObject({ ok: false, failed: ["status dots follow the session (smoke)"] });
+    expect(real.warnings).toEqual(["smoke: failed in one of two runs: panel docked in the chat (smoke)"]);
+  });
+
+  test("a second smoke run that can't run keeps the first run's failures", async () => {
+    const src = extension(join(root, "ext"));
+    let n = 0;
+    const result = await checkSource({ dir: src }, false, async () => {
+      if (n++ > 0) throw new Error("browser crashed");
+      return { ran: true, failed: ["webview starts (smoke)"], warnings: [] };
+    }, () => report([]));
+    expect(result).toMatchObject({ ok: false, failed: ["webview starts (smoke)"] });
+    expect(result.warnings).toEqual(["smoke test's second run: browser crashed"]);
+  });
+
+  test("a smoke test that hangs is cut off: a warning", async () => {
+    const src = extension(join(root, "ext"));
+    const result = await checkSource({ dir: src }, false, () => new Promise(() => {}), () => report([]), 50);
+    expect(result.ok).toBe(true);
+    expect(result.warnings).toEqual(["smoke test skipped: timed out after 0 s"]);
+  });
+
   test("a smoke test that throws is a warning, not a pass of a broken check", async () => {
     const src = extension(join(root, "ext"));
     const result = await checkSource({ dir: src }, false, async () => { throw new Error("browser crashed"); }, () => report([]));

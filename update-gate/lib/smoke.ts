@@ -1,8 +1,8 @@
 /**
  * The smoke test: the real webview, original and patched, in a headless Chromium browser over
  * the DevTools protocol. The webview boots without VS Code given a stub `acquireVsCodeApi`,
- * `#root` and `#claude-error`: it starts (`CLAUDE_PANEL_STARTED`) and renders the chat, and the
- * patched one the docked sessions panel. The session row is then rendered on its own, through
+ * `#root` and `#claude-error`: it starts (`CLAUDE_PANEL_STARTED`) and renders the chat's layout,
+ * and the patched one the docked sessions panel in it. The session row is then rendered on its own, through
  * five names this file finds in the bundle, to watch the status dot follow a session.
  *
  * Every finding is relative to the original: what the original can't do either (start, render a
@@ -12,8 +12,8 @@ import { spawn } from "child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "fs";
 import { homedir, tmpdir } from "os";
 import { join } from "path";
-import { sessionRowNames } from "../../patch.ts";
-import type { SmokeFn, SmokeResult } from "./check.ts";
+import { APP_LAYOUT_RE, sessionRowNames } from "../../patch.ts";
+import type { SmokeResult } from "./check.ts";
 
 export interface SmokeNames {
   row: string;
@@ -26,6 +26,12 @@ export interface SmokeNames {
 /** What one page showed. `row` is missing where the row test didn't run (new look, names not found). */
 export interface PageReport {
   started: boolean;
+  /**
+   * The chat's layout rendered: the app layout's body, which the patch lays out as a row around
+   * the chat and the panel (where the bundle doesn't name it, anything in `#root`). The message
+   * field is no sign: the stub page never gets that far.
+   */
+  host: boolean;
   errors: string[];
   sash: boolean;
   docked: boolean;
@@ -52,6 +58,11 @@ export function panelClass(original: string): string | undefined {
   return original.match(/overlay:"overlay_\w+",dropdown:"(dropdown_\w+)"/)?.[1];
 }
 
+/** The app layout body's class (the element the patch docks the panel in), found as the patch finds it. */
+export function hostClass(original: string): string | undefined {
+  return original.match(APP_LAYOUT_RE)?.[4];
+}
+
 /** The findings for one look: the patched page against the original. */
 export function judge(orig: PageReport, patched: PageReport, look: "default" | "new", remote: boolean): { failed: string[]; warnings: string[] } {
   const failed: string[] = [];
@@ -67,8 +78,12 @@ export function judge(orig: PageReport, patched: PageReport, look: "default" | "
     failed.push(`no new errors in the webview${suffix} (smoke)`);
     for (const e of newErrors.slice(0, 3)) warnings.push(`new error in the patched webview: ${e.slice(0, 300)}`);
   }
-  if (!(patched.sash && patched.docked && patched.rowLayout)) failed.push(`panel docked in the chat${suffix} (smoke)`);
-  if (look === "default" && remote && !patched.connectionTab) failed.push("Connection tab shown (smoke)");
+  // The panel lives in the chat's layout: where the original doesn't render that, the stub no longer fits.
+  if (!orig.host) warnings.push(`panel test inconclusive${suffix}: the original didn't render the chat's layout`);
+  else {
+    if (!(patched.sash && patched.docked && patched.rowLayout)) failed.push(`panel docked in the chat${suffix} (smoke)`);
+    if (look === "default" && remote && !patched.connectionTab) failed.push("Connection tab shown (smoke)");
+  }
   if (look === "default") {
     if (!orig.row) warnings.push("row test skipped: names not found in the bundle");
     else if (!orig.row.rendered) warnings.push(`row test skipped: ${orig.row.error ?? "the original row didn't render"}`);
@@ -107,12 +122,13 @@ window.IS_SIDEBAR=true;window.IS_FULL_EDITOR=false;window.IS_SESSION_LIST_ONLY=f
 </body></html>`;
 
 /** In the page: the panel, after boot. */
-const PANEL_REPORT = (panel: string | undefined) => `(() => {
+const PANEL_REPORT = (panel: string | undefined, host: string | undefined) => `(() => {
   const sash = document.querySelector(".cce-sash");
   const el = ${panel ? `document.querySelector(${JSON.stringify("." + panel)})` : "sash && sash.nextElementSibling"};
   const rect = el ? el.getBoundingClientRect() : null;
   return JSON.stringify({
     started: !!window.CLAUDE_PANEL_STARTED,
+    host: !!document.querySelector(${JSON.stringify(host ? "#root ." + host : "#root > *")}),
     errors: window.__errors || [],
     sash: !!sash,
     docked: !!el && getComputedStyle(el).position === "relative" && rect.width >= 100 && rect.height > 0,
@@ -181,14 +197,28 @@ interface Cdp {
   close(): void;
 }
 
-async function connectPage(port: number): Promise<Cdp> {
-  const list = (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()) as { type: string; webSocketDebuggerUrl: string }[];
+/** Every wait on the browser is bounded: a run never hangs on it. */
+async function connectPage(port: number, commandTimeoutMs: number): Promise<Cdp> {
+  const res = await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(10_000) });
+  const list = (await res.json()) as { type: string; webSocketDebuggerUrl: string }[];
   const target = list.find((t) => t.type === "page");
   if (!target) throw new Error("the browser has no page");
   const ws = new WebSocket(target.webSocketDebuggerUrl);
   await new Promise((resolve, reject) => {
-    ws.onopen = resolve;
-    ws.onerror = () => reject(new Error("no DevTools connection"));
+    const timer = setTimeout(() => {
+      reject(new Error("no DevTools connection within 10 s"));
+      try {
+        ws.close();
+      } catch {}
+    }, 10_000);
+    ws.onopen = () => {
+      clearTimeout(timer);
+      resolve(undefined);
+    };
+    ws.onerror = () => {
+      clearTimeout(timer);
+      reject(new Error("no DevTools connection"));
+    };
   });
   let id = 0;
   const waiting = new Map<number, (msg: any) => void>();
@@ -205,7 +235,7 @@ async function connectPage(port: number): Promise<Cdp> {
       const timer = setTimeout(() => {
         waiting.delete(n);
         reject(new Error(`${method} timed out`));
-      }, 30_000);
+      }, commandTimeoutMs);
       waiting.set(n, (msg) => {
         clearTimeout(timer);
         resolve(msg);
@@ -265,8 +295,15 @@ async function loadPage(cdp: Cdp, url: string): Promise<void> {
   await Bun.sleep(600); // effects after the first render (the panel's layout, the tab row)
 }
 
-/** Runs the pages; the browser and the server are gone when it returns. */
-export const smokeTest: SmokeFn = async (sandbox, remote) => {
+const blank = (said: string): PageReport => ({ started: false, host: false, errors: [said], sash: false, docked: false, rowLayout: false, connectionTab: false });
+
+/**
+ * Runs the pages; the browser and the server are gone when it returns. A patched page that stops
+ * answering (a loop, a hang) fails as one that doesn't start, and the pages after it aren't run;
+ * the original not answering says nothing about the patch: the default look's ends the test, the
+ * new look's leaves that look untested. (`commandTimeoutMs`: how long one DevTools command may take.)
+ */
+export const smokeTest = async (sandbox: string, remote: boolean, { commandTimeoutMs = 30_000 }: { commandTimeoutMs?: number } = {}): Promise<SmokeResult> => {
   const browser = findBrowser();
   if (!browser) return { ran: false, failed: [], warnings: ["smoke test skipped: no Chromium browser in /Applications"] };
   const read = (f: string) => (existsSync(join(sandbox, "webview", f)) ? readFileSync(join(sandbox, "webview", f), "utf8") : undefined);
@@ -304,23 +341,35 @@ export const smokeTest: SmokeFn = async (sandbox, remote) => {
   let chrome: { port: number; close(): Promise<void> } | undefined;
   try {
     chrome = await launch(browser, profile);
-    const cdp = await connectPage(chrome.port);
+    const cdp = await connectPage(chrome.port, commandTimeoutMs);
     try {
       await cdp.send("Emulation.setDeviceMetricsOverride", { width: 1200, height: 800, deviceScaleFactor: 1, mobile: false });
+      const result: SmokeResult = { ran: true, failed: [], warnings: [] };
       const reports: Record<string, PageReport> = {};
       for (const [name, v] of Object.entries(variants)) {
-        await loadPage(cdp, `http://127.0.0.1:${server.port}/${name}/`);
-        const report: PageReport = JSON.parse(await cdp.evaluate(PANEL_REPORT(panelClass(origJs))));
-        if (v.look === "default" && names && report.started) report.row = JSON.parse(await cdp.evaluate(ROW_TEST));
-        reports[name] = report;
+        try {
+          await loadPage(cdp, `http://127.0.0.1:${server.port}/${name}/`);
+          const report: PageReport = JSON.parse(await cdp.evaluate(PANEL_REPORT(panelClass(origJs), hostClass(origJs))));
+          if (v.look === "default" && names && report.started) report.row = JSON.parse(await cdp.evaluate(ROW_TEST));
+          reports[name] = report;
+        } catch (e) {
+          const why = e instanceof Error ? e.message : String(e);
+          if (name === "orig") throw new Error(`the original webview stopped answering: ${why}`);
+          if (name === "orig-new") {
+            result.warnings.push(`new look test skipped: the original stopped answering (${why})`);
+            break;
+          }
+          reports[name] = blank(`the page stopped answering: ${why}`);
+          result.warnings.push(`the patched webview${v.look === "new" ? " with the new look" : ""} stopped answering: ${why}`);
+          break;
+        }
       }
-      const result: SmokeResult = { ran: true, failed: [], warnings: [] };
       const add = (r: { failed: string[]; warnings: string[] }) => {
         for (const f of r.failed) if (!result.failed.includes(f)) result.failed.push(f);
         for (const w of r.warnings) if (!result.warnings.includes(w)) result.warnings.push(w);
       };
-      add(judge(reports.orig, reports.patched, "default", remote));
-      if (reports["orig-new"]) add(judge(reports["orig-new"], reports["patched-new"], "new", remote));
+      if (reports.patched) add(judge(reports.orig, reports.patched, "default", remote));
+      if (reports["orig-new"] && reports["patched-new"]) add(judge(reports["orig-new"], reports["patched-new"], "new", remote));
       return result;
     } finally {
       cdp.close();

@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
-import { gatedEditors, installed, installVsix, markObsolete, pinInstalled, waitComplete, type GatedEditor } from "../lib/editors.ts";
+import { gatedEditors, installed, installVsix, markObsolete, pinInstalled, reinstate, unpinInstalled, waitComplete, type GatedEditor } from "../lib/editors.ts";
 
 let root = "";
 beforeEach(() => {
@@ -38,11 +38,10 @@ describe("installed", () => {
     const extDir = join(root, "ext");
     claudeFolder(extDir, "anthropic.claude-code-2.1.341-darwin-arm64", "2.1.341");
     const dir = claudeFolder(extDir, "anthropic.claude-code-2.1.340", "2.1.340");
-    writeFileSync(join(extDir, "extensions.json"), JSON.stringify([
-      { identifier: { id: "anthropic.claude-code" }, version: "2.1.340", relativeLocation: "anthropic.claude-code-2.1.340", metadata: { pinned: true, source: "vsix" } },
-    ]));
+    const entry = { identifier: { id: "anthropic.claude-code" }, version: "2.1.340", relativeLocation: "anthropic.claude-code-2.1.340", metadata: { pinned: true, source: "vsix" } };
+    writeFileSync(join(extDir, "extensions.json"), JSON.stringify([entry]));
     const editor: GatedEditor = { key: "insiders", label: "VS Code Insiders", extDir, cliArgs: [] };
-    expect(installed(editor)).toEqual({ dir, version: "2.1.340", pinned: true, patched: false, remote: false });
+    expect(installed(editor)).toEqual({ dir, version: "2.1.340", pinned: true, patched: false, remote: false, entry });
     writeFileSync(join(dir, "webview", "index.js.bak"), "original");
     mkdirSync(join(dir, "cce-remote"));
     expect(installed(editor)).toMatchObject({ patched: true, remote: true });
@@ -95,6 +94,60 @@ describe("pinInstalled", () => {
   });
 });
 
+describe("unpinInstalled", () => {
+  test("takes the pin off the folder's entry, and only where there is one", () => {
+    const extDir = join(root, "ext");
+    const dir = claudeFolder(extDir, "anthropic.claude-code-2.1.341", "2.1.341");
+    const claude = { identifier: { id: "anthropic.claude-code" }, version: "2.1.341", relativeLocation: "anthropic.claude-code-2.1.341", metadata: { source: "vsix", pinned: true } };
+    writeFileSync(join(extDir, "extensions.json"), JSON.stringify([claude]));
+    const editor: GatedEditor = { key: "insiders", label: "VS Code Insiders", extDir, cliArgs: [] };
+    expect(unpinInstalled(editor, dir)).toBe(true);
+    expect(JSON.parse(readFileSync(join(extDir, "extensions.json"), "utf8"))).toEqual([{ ...claude, metadata: { source: "vsix", pinned: false } }]);
+    expect(unpinInstalled(editor, dir)).toBe(false);
+  });
+});
+
+describe("reinstate", () => {
+  const editor = () => ({ key: "insiders", label: "VS Code Insiders", extDir: join(root, "ext"), cliArgs: [] }) as GatedEditor;
+  const claudeEntry = (version: string, folder: string, extra: Record<string, unknown> = {}) => ({
+    identifier: { id: "anthropic.claude-code", uuid: "u-1" },
+    version,
+    location: { $mid: 1, path: join(root, "ext", folder), scheme: "file" },
+    relativeLocation: folder,
+    metadata: { source: "gallery", targetPlatform: "darwin-arm64", ...extra },
+  });
+
+  test("puts the good version's saved entry back, pinned, in place of the one VS Code installed; its folder is kept, the others go", () => {
+    const extDir = join(root, "ext");
+    const good = claudeFolder(extDir, "anthropic.claude-code-2.1.341-darwin-arm64", "2.1.341");
+    claudeFolder(extDir, "anthropic.claude-code-2.1.342-darwin-arm64", "2.1.342");
+    const saved = claudeEntry("2.1.341", "anthropic.claude-code-2.1.341-darwin-arm64");
+    const other = { identifier: { id: "ms-python.python" }, version: "2025.1.0", relativeLocation: "ms-python.python-2025.1.0" };
+    writeFileSync(join(extDir, "extensions.json"), JSON.stringify([other, claudeEntry("2.1.342", "anthropic.claude-code-2.1.342-darwin-arm64", { updated: true })]));
+    writeFileSync(join(extDir, ".obsolete"), JSON.stringify({ "anthropic.claude-code-2.1.341-darwin-arm64": true, "vivswan.litellm-1.0.1": true }));
+
+    expect(reinstate(editor(), good, saved)).toBe(true);
+    expect(JSON.parse(readFileSync(join(extDir, "extensions.json"), "utf8"))).toEqual([other, { ...saved, metadata: { ...saved.metadata, pinned: true } }]);
+    expect(JSON.parse(readFileSync(join(extDir, ".obsolete"), "utf8"))).toEqual({ "vivswan.litellm-1.0.1": true, "anthropic.claude-code-2.1.342-darwin-arm64": true });
+    expect(installed(editor())).toMatchObject({ dir: good, version: "2.1.341", pinned: true });
+  });
+
+  test("a folder that's gone or incomplete, or an entry for another folder: nothing is written", () => {
+    const extDir = join(root, "ext");
+    claudeFolder(extDir, "anthropic.claude-code-2.1.342-darwin-arm64", "2.1.342");
+    const now = JSON.stringify([claudeEntry("2.1.342", "anthropic.claude-code-2.1.342-darwin-arm64")]);
+    writeFileSync(join(extDir, "extensions.json"), now);
+    const gone = join(extDir, "anthropic.claude-code-2.1.341-darwin-arm64");
+    expect(reinstate(editor(), gone, claudeEntry("2.1.341", "anthropic.claude-code-2.1.341-darwin-arm64"))).toBe(false);
+    mkdirSync(join(gone, "webview"), { recursive: true }); // no package.json, no extension.js
+    expect(reinstate(editor(), gone, claudeEntry("2.1.341", "anthropic.claude-code-2.1.341-darwin-arm64"))).toBe(false);
+    const good = claudeFolder(extDir, "anthropic.claude-code-2.1.340", "2.1.340");
+    expect(reinstate(editor(), good, claudeEntry("2.1.341", "anthropic.claude-code-2.1.341-darwin-arm64"))).toBe(false);
+    expect(reinstate(editor(), good, { identifier: { id: "someone.else" }, relativeLocation: "anthropic.claude-code-2.1.340" })).toBe(false);
+    expect(readFileSync(join(extDir, "extensions.json"), "utf8")).toBe(now);
+  });
+});
+
 describe("installVsix", () => {
   const editor: GatedEditor = { key: "insiders", label: "VS Code Insiders", extDir: "/ext", cli: "/Apps/code", cliArgs: ["--extensions-dir", "/iso"] };
   const saved = { ...process.env };
@@ -132,6 +185,7 @@ describe("markObsolete", () => {
     claudeFolder(extDir, "anthropic.claude-code-2.1.340-darwin-arm64", "2.1.340");
     const keep = claudeFolder(extDir, "anthropic.claude-code-2.1.342", "2.1.342");
     mkdirSync(join(extDir, "other.ext-1.0.0"));
+    mkdirSync(join(extDir, "anthropic.claude-code-insiders-1.0.0")); // another extension, though its name starts the same
     writeFileSync(join(extDir, ".obsolete"), JSON.stringify({ "vivswan.litellm-1.0.1": true, "anthropic.claude-code-2.1.340-darwin-arm64": true }));
     markObsolete(extDir, keep);
     expect(JSON.parse(readFileSync(join(extDir, ".obsolete"), "utf8"))).toEqual({

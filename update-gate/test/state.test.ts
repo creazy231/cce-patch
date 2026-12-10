@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { acquireLock, emptyState, gateHome, loadState, lockFile, pruneVsix, saveState, stateFile, vsixDir } from "../lib/state.ts";
@@ -21,7 +21,8 @@ describe("state", () => {
     expect(gateHome()).toBe(home);
     expect(stateFile()).toBe(join(home, "update-gate.json"));
     const state = emptyState();
-    state.editors["VS Code Insiders"] = { good: { version: "2.1.341", vsix: "/x.vsix" }, remote: true };
+    state.editors["VS Code Insiders"] = { good: { version: "2.1.341", dir: "/ext/cc-2.1.341", entry: { identifier: { id: "anthropic.claude-code" } } }, remote: true, pinnedDir: "/ext/cc-2.1.341" };
+    state.failingSince = "2026-12-10T17:00:00.000Z";
     state.notified["ready:2.1.341"] = "2026-12-10T18:00:00.000Z";
     saveState(state);
     expect(loadState()).toEqual(state);
@@ -54,6 +55,17 @@ describe("lock", () => {
     writeFileSync(lockFile(), "999999");
     const release = acquireLock();
     expect(release).toBeFunction();
+    release!();
+  });
+
+  test("a lock older than any run is taken over, though its pid lives (reused by another program)", () => {
+    writeFileSync(lockFile(), String(process.pid));
+    expect(acquireLock({ pid: process.pid + 1 })).toBeUndefined();
+    const old = new Date(Date.now() - 3 * 3600_000);
+    utimesSync(lockFile(), old, old);
+    const release = acquireLock({ pid: process.pid + 1 });
+    expect(release).toBeFunction();
+    expect(readFileSync(lockFile(), "utf8").trim()).toBe(String(process.pid + 1));
     release!();
   });
 });

@@ -4,7 +4,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
-import { activeExtensionDir, compareVersions } from "../patch.ts";
+import { activeExtensionDir, compareVersions, isClaudeCodeFolder } from "../patch.ts";
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -68,9 +68,43 @@ describe("activeExtensionDir", () => {
     expect(activeExtensionDir(broken)).toBe(join(broken, "anthropic.claude-code-2.1.340"));
   });
 
+  test("an extensions.json without Claude Code means it was uninstalled, though its folder is still there", () => {
+    // VS Code removes the entry and lists the folder in .obsolete; it deletes the folder at its next start.
+    const dir = extensionsDir(["anthropic.claude-code-2.1.341-darwin-arm64"], [entry("1.0.2", "cce-patch.claude-commit-message-1.0.2", "cce-patch.claude-commit-message")], {
+      "anthropic.claude-code-2.1.341-darwin-arm64": true,
+    });
+    expect(activeExtensionDir(dir)).toBeUndefined();
+    const unlisted = extensionsDir(["anthropic.claude-code-2.1.341-darwin-arm64"], []);
+    expect(activeExtensionDir(unlisted)).toBeUndefined();
+  });
+
+  test("never falls back to a folder .obsolete lists", () => {
+    const dir = extensionsDir(["anthropic.claude-code-2.1.341-darwin-arm64"], undefined, { "anthropic.claude-code-2.1.341-darwin-arm64": true });
+    expect(activeExtensionDir(dir)).toBeUndefined();
+    const gone = extensionsDir(["anthropic.claude-code-2.1.340"], [entry("2.1.341", "anthropic.claude-code-2.1.341")], { "anthropic.claude-code-2.1.340": true });
+    expect(activeExtensionDir(gone)).toBeUndefined();
+  });
+
+  test("folders of other extensions whose name starts the same don't count", () => {
+    const dir = extensionsDir(["anthropic.claude-code-insiders-9.9.9", "anthropic.claude-code-2.1.340"]);
+    expect(activeExtensionDir(dir)).toBe(join(dir, "anthropic.claude-code-2.1.340"));
+  });
+
   test("no Claude Code folder, no folder at all", () => {
     expect(activeExtensionDir(extensionsDir(["other.ext-1.0.0"]))).toBeUndefined();
     expect(activeExtensionDir(join(tmpdir(), "cce-no-such-dir-xyz"))).toBeUndefined();
+  });
+});
+
+describe("isClaudeCodeFolder", () => {
+  test("Claude Code's folders, with or without a platform, and nothing else", () => {
+    expect(isClaudeCodeFolder("anthropic.claude-code-2.1.341-darwin-arm64")).toBe(true);
+    expect(isClaudeCodeFolder("anthropic.claude-code-2.1.341")).toBe(true);
+    expect(isClaudeCodeFolder("anthropic.claude-code-2.1.341-linux-x64")).toBe(true);
+    expect(isClaudeCodeFolder("anthropic.claude-code-insiders-9.9.9")).toBe(false);
+    expect(isClaudeCodeFolder("anthropic.claude-code")).toBe(false);
+    expect(isClaudeCodeFolder("extensions.json")).toBe(false);
+    expect(isClaudeCodeFolder("anthropic.claude-code-2.1.341.vsix")).toBe(false);
   });
 });
 

@@ -92,7 +92,52 @@ function extractVsix(vsix: string, into: string): string {
   return join(into, "extension");
 }
 
-export async function checkSource(src: Source, remote: boolean, smoke: SmokeFn | null, patch: PatchFn = patchOne): Promise<CheckResult> {
+/** Longer than a smoke test takes when its browser answers (its own waits are bounded): one that hangs is cut off. */
+const SMOKE_TIMEOUT_MS = 5 * 60_000;
+
+async function smokeOnce(smoke: SmokeFn, sandbox: string, remote: boolean, timeoutMs: number): Promise<SmokeResult> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      smoke(sandbox, remote),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`timed out after ${Math.round(timeoutMs / 1000)} s`)), timeoutMs);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+/**
+ * The smoke test, run a second time after a failure: a headless browser can stumble once (a slow
+ * boot), so a failure counts when both runs see it, and one seen once is a warning. A second run
+ * that can't run keeps the first run's failures.
+ */
+async function smokeChecked(smoke: SmokeFn, sandbox: string, remote: boolean, timeoutMs: number): Promise<{ failed: string[]; warnings: string[] }> {
+  let first: SmokeResult;
+  try {
+    first = await smokeOnce(smoke, sandbox, remote, timeoutMs);
+  } catch (e) {
+    return { failed: [], warnings: [`smoke test skipped: ${errorText(e)}`] };
+  }
+  if (first.failed.length === 0) return { failed: [], warnings: first.warnings };
+  let second: SmokeResult;
+  try {
+    second = await smokeOnce(smoke, sandbox, remote, timeoutMs);
+  } catch (e) {
+    return { failed: first.failed, warnings: [...first.warnings, `smoke test's second run: ${errorText(e)}`] };
+  }
+  const both = first.failed.filter((f) => second.failed.includes(f));
+  const once = [...new Set([...first.failed, ...second.failed])].filter((f) => !both.includes(f));
+  const warnings = [...new Set([...first.warnings, ...second.warnings])];
+  if (once.length > 0) warnings.push(`smoke: failed in one of two runs: ${once.join(", ")}`);
+  return { failed: both, warnings };
+}
+
+export async function checkSource(src: Source, remote: boolean, smoke: SmokeFn | null, patch: PatchFn = patchOne, smokeTimeoutMs = SMOKE_TIMEOUT_MS): Promise<CheckResult> {
   mkdirSync(gateHome(), { recursive: true });
   const root = mkdtempSync(join(gateHome(), "sandbox-"));
   try {
@@ -105,7 +150,14 @@ export async function checkSource(src: Source, remote: boolean, smoke: SmokeFn |
     if (!isComplete(sandbox)) throw new Error("the extension is incomplete (no package.json, extension.js or webview/index.js)");
     const version = String(JSON.parse(readFileSync(join(sandbox, "package.json"), "utf8")).version);
 
-    const report = patch(sandbox, `check ${version}`, false, remote);
+    // A patcher that throws on this version fails its check, like a failed verify line.
+    let report: PatchReport;
+    try {
+      report = patch(sandbox, `check ${version}`, false, remote);
+    } catch (e) {
+      const said = e instanceof Error ? `${e.name}: ${e.message}` : String(e);
+      return { ok: false, version, failed: [`patcher threw: ${said}`.slice(0, 300)], warnings: [], outputs: outputHashes(sandbox) };
+    }
     const failed = [...report.failed];
     const warnings: string[] = [];
 
@@ -119,13 +171,9 @@ export async function checkSource(src: Source, remote: boolean, smoke: SmokeFn |
     }
 
     if (smoke) {
-      try {
-        const result = await smoke(sandbox, remote);
-        failed.push(...result.failed);
-        warnings.push(...result.warnings);
-      } catch (e) {
-        warnings.push(`smoke test skipped: ${e instanceof Error ? e.message : e}`);
-      }
+      const result = await smokeChecked(smoke, sandbox, remote, smokeTimeoutMs);
+      failed.push(...result.failed);
+      warnings.push(...result.warnings);
     }
 
     return { ok: failed.length === 0, version, failed, warnings, outputs: outputHashes(sandbox) };

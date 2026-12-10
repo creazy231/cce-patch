@@ -2,7 +2,7 @@
  * What the update gate remembers between runs (`~/.cce-patch/update-gate.json`), the lock that
  * keeps two runs apart, and the VSIX cache. `CCE_PATCH_HOME` moves all of it (tests).
  */
-import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync, writeSync } from "fs";
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from "fs";
 import { homedir } from "os";
 import { join } from "path";
 import { compareVersions } from "../../patch.ts";
@@ -22,19 +22,30 @@ export interface CheckRecord {
   failed: string[];
   warnings: string[];
   at: string;
+  /** Checked with the phone remote (the feature set is part of the check's key). */
+  remote?: boolean;
   /** sha256 of the patched files the check produced, to compare an installed copy with. */
   outputs?: Record<string, string>;
 }
 
 export interface EditorState {
-  /** The newest version that passed and was installed, and its VSIX (for a rollback). */
-  good?: { version: string; vsix?: string };
+  /**
+   * The newest version that passed and was installed: its folder and its `extensions.json` entry,
+   * for a rollback in place (`reinstate`); without them, or with the folder gone, from its VSIX.
+   */
+  good?: { version: string; dir?: string; entry?: unknown };
   /** A newer version that failed its check with the patcher `fingerprint`. */
   held?: { version: string; failed: string[]; fingerprint: string; at: string };
   /** Checks done, keyed `version@fingerprint`. */
   checks?: Record<string, CheckRecord>;
   /** Whether the installed copy has the phone remote (`cce-remote/`), last seen. */
   remote?: boolean;
+  /**
+   * The folder the gate pinned: its own pin, a VSIX it installed, a rollback. A pin on another
+   * folder is someone else's ("Install Specific Version…", an update clicked by hand): that
+   * version stays, patched, and isn't updated. `uninstall-agent` takes off the gate's pin only.
+   */
+  pinnedDir?: string;
 }
 
 export interface GateState {
@@ -44,6 +55,8 @@ export interface GateState {
   lastRun?: { at: string; summary: string };
   /** Since when the patcher has had uncommitted changes, which keep the gate waiting. */
   pausedSince?: string;
+  /** Since when every run has ended in an error (cleared by a run without one). */
+  failingSince?: string;
 }
 
 export function emptyState(): GateState {
@@ -77,9 +90,13 @@ function alive(pid: number): boolean {
   }
 }
 
+/** A run ends within half an hour (update.ts's watchdog): a lock this old is left over, whatever its pid. */
+const LOCK_STALE_MS = 2 * 3600_000;
+
 /**
  * Takes the gate's lock and returns its release, or undefined while another living process holds
- * it. A lock left by a process that died is taken over. (`pid` is for tests.)
+ * it. A lock left by a process that died is taken over, and so is one older than any run: its pid
+ * may live on in another program (pids are reused). (`pid` is for tests.)
  */
 export function acquireLock(opts: { pid?: number } = {}): (() => void) | undefined {
   const pid = opts.pid ?? process.pid;
@@ -97,8 +114,13 @@ export function acquireLock(opts: { pid?: number } = {}): (() => void) | undefin
       };
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
-      const holder = Number(readFileSync(file, "utf8").trim());
-      if (Number.isInteger(holder) && holder > 0 && alive(holder)) return undefined;
+      let holder = 0;
+      let age = 0;
+      try {
+        holder = Number(readFileSync(file, "utf8").trim());
+        age = Date.now() - statSync(file).mtimeMs;
+      } catch {}
+      if (Number.isInteger(holder) && holder > 0 && alive(holder) && age < LOCK_STALE_MS) return undefined;
       rmSync(file, { force: true });
     }
   }
