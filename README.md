@@ -86,7 +86,9 @@ Claude Code updates almost daily, and an update can move the code the patch hook
 - **Claude Code stays pinned.** VS Code shows new versions but doesn't install them by itself.
 - **A new version goes in only after it passed.** A background job (a LaunchAgent) checks the Marketplace every hour. It patches each new version in a sandbox first: every verify line must pass, the patched code must parse, and the real Claude Code view is rendered headless in Chrome and compared with the original (panel, Connection tab, status dots).
 - **Then it tells you.** If everything passed, it installs and patches the version and says "Claude Code 2.1.342 ist bereit": reload the windows. If not, you stay on your version and get "Claude Code 2.1.342 zurückgehalten: Status-Punkte"; the version goes through by itself once the patcher is fixed and committed.
-- **A version that comes in another way** (the Update button in the Extensions view, say) is checked within seconds. It's patched if it passes; otherwise you're put back on the last good one.
+- **A version that comes in another way** (the Update button in the Extensions view, or Claude Code installing its own extension) is checked within seconds. It's patched if it passes; otherwise you're put back on the last good one, usually without a download, as VS Code keeps the old folder until its next start.
+- **A version you chose stays.** Pick an older one with **Install Specific Version…** and the gate keeps it patched but doesn't update it. Turn **Auto Update** back on for Claude Code to hand it back.
+- **It only rolls out what's on `main`.** While the patcher has uncommitted changes, another branch is checked out or a rebase is going on, the gate patches nothing and waits; it tells you if it finds Claude Code unpatched meanwhile.
 
 It looks after VS Code Insiders and VS Code; Cursor and VSCodium are patched by `patch.ts` as before.
 
@@ -168,11 +170,11 @@ bun run update-gate/update.ts check --dir ~/.vscode-insiders/extensions/anthropi
 # One pass right now (the job runs it hourly, at login, when extensions change and after commits here)
 bun run update-gate/update.ts run
 
-# Stop the background job (Claude Code stays pinned)
+# Stop the background job and take off its pin (VS Code updates Claude Code by itself again)
 bun run update-gate/update.ts uninstall-agent
 ```
 
-The log is `~/Library/Logs/cce-patch/update-gate.log`, the state `~/.cce-patch/update-gate.json`. The gate only patches with a committed patcher: while `patch.ts` or `remote-bridge/` has uncommitted changes, it waits (and says so after a day). `bun run patch.ts --revert` stops the job as well. To let VS Code update Claude Code by itself again, right-click Claude Code in the Extensions view and turn on **Auto Update**.
+The log is `~/Library/Logs/cce-patch/update-gate.log`, the state `~/.cce-patch/update-gate.json`. The gate only patches with a released patcher: committed on `main`, with nothing half done. While `patch.ts`, `remote-bridge/`, `claude-commit/install.ts` or `update-gate/` has uncommitted changes, it waits (and says so after a day). `bun run patch.ts --revert` stops the job and takes off its pin as well. Its notices come from Script Editor: `install-agent` sends a test one, and if none shows, allow notifications for Script Editor in System Settings → Notifications.
 
 ### After Patching
 
@@ -231,7 +233,10 @@ The patcher modifies three files inside each editor's Claude Code extension dire
 | "Claude Code extension not found" | Ensure the extension is installed in at least one supported editor |
 | Patch applied but no visible changes | Restart the editor (`Reload Window`) |
 | Extension updated and patch broke | Run the patch again — it will create fresh backups and re-patch. With the update gate this doesn't reach you: the version is held back |
-| A new Claude Code version doesn't arrive | `bun run update-gate/update.ts status` shows what's held back and why; commit a fixed patcher and the version goes through by itself |
+| A new Claude Code version doesn't arrive | `bun run update-gate/update.ts status` shows what's held back and why; commit a fixed patcher and the version goes through by itself. A version you pinned yourself (Install Specific Version…) isn't updated: turn **Auto Update** back on for Claude Code |
+| The update gate rolls the same version back again and again | Claude Code started in a VS Code terminal installs its own extension version. Set `CLAUDE_CODE_IDE_SKIP_AUTO_INSTALL=1`, or turn off Claude Code's `autoInstallIdeExtension` setting |
+| No notifications from the update gate | Allow notifications for Script Editor in System Settings → Notifications; the log has every run either way |
+| You want a held-back version anyway | `bun run update-gate/update.ts uninstall-agent`, then update Claude Code in the Extensions view and run the patch: what it can't patch stays unpatched |
 | Want to start fresh | Run `--revert` first, then delete any `.bak` files, then re-patch |
 | Claude commit button only in the "Changes" title bar | Quit and reopen the editor once; `argv.json` changes need a full restart |
 | Claude commit button says Claude Code isn't logged in | Run `claude` in a terminal and log in, or set `claudeCommit.claudePath` |

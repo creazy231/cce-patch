@@ -334,3 +334,13 @@
   - The agent is loaded, `launchctl kickstart -k gui/<uid>/local.cce-patch.update-gate` runs once, and the log shows a clean run with `status` up to date.
 - [ ] **Step 3: Docs.** A CLAUDE.md "update-gate/" section plus the patch.ts changes; README usage. Commit `📝 Document the update gate`.
 - [ ] **Step 4:** A fresh reviewer on the most capable model reviews the whole change (`git diff ea7cebd..HEAD`). Fix what holds up, re-run the suites, commit.
+
+## After the review
+
+What the review of `ea7cebd..bdb95e3` changed, and the design doc now says:
+- A failing version from outside goes back **in place** while the good folder is on disk (`reinstate`), from its VSIX only when it's gone. The state keeps the good folder and its `extensions.json` entry instead of a VSIX path. A rollback that fails is said and retried.
+- **Whose pin it is** (`pinOf`): someone else's pin (Install Specific Version…) is respected; a pin VS Code's Update button carried over to a newer version is the gate's. `uninstall-agent` and `--revert` take off the gate's pin (`lib/release.ts`).
+- The patcher is **released** only on `main` with nothing half done; git runs with `--no-optional-locks`. While the gate waits, an unpatched Claude Code is said at once.
+- A lock older than 2 h is taken over, a run ends after 45 minutes, and a day of failing runs is said once.
+- The check fails on a patcher that throws. A smoke failure counts only when a second run repeats it, each DevTools command has 30 s, and the panel part runs where the original renders the app layout's body.
+- `activeExtensionDir` never takes an obsolete folder, and says "not installed" for an `extensions.json` without Claude Code. Patched files are written by rename. The stylesheet verify lines fail on a missing class from 2.1.340 on.

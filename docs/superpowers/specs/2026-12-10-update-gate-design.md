@@ -56,20 +56,27 @@ Installing *another* version from a VSIX is harmless to open windows:
 
 So "which folder is installed" must come from `extensions.json`, not from the highest version number. `patch.ts` changes accordingly (below).
 
+**Whose pin it is** (added after the review). VS Code writes `pinned: installGivenVersion ? true : options.pinned ?? existing.pinned` for every install (read in Insiders 1.151's shared process). So its Update button carries a pin over to the version it installs on a gallery copy, and drops it (`pinned: false`) on a VSIX copy. The gate records the folder it pinned (`pinnedDir`) and tells three cases apart:
+- no pin: the gate pins it;
+- the gate's pin, or a pin on a version newer than the last good one: the gate's (an update from outside, checked like one);
+- any other pin, or any pin before there is a good version: someone else's choice (Install Specific Version…). That version is kept patched and never updated or rolled back.
+
+`uninstall-agent` and `patch.ts --revert` take off the gate's pin if it's still on the installed folder, so VS Code updates Claude Code by itself again; someone else's pin stays.
+
 ### One run of the gate
 
 `bun run update-gate/update.ts run` does this. The LaunchAgent runs it hourly, at login, whenever a gated editor's extensions folder changes, and after a commit in this repo.
 
-1. **Lock** `~/.cce-patch/update-gate.lock` (pid; a dead pid's lock is taken over). If another run holds it, exit.
-2. **Patcher committed?** Run `git status --porcelain` on the patcher's files: `patch.ts`, `remote-bridge/` without its tests, `claude-commit/install.ts`, and `update-gate/` without its tests. If any is changed or untracked, log and stop.
+1. **Lock** `~/.cce-patch/update-gate.lock` (pid; a dead pid's lock, or one older than 2 h, is taken over). If another run holds it, exit. A watchdog ends a run after 45 minutes.
+2. **Patcher released?** Run `git status --porcelain` on the patcher's files: `patch.ts`, `remote-bridge/` without its tests, `claude-commit/install.ts`, and `update-gate/` without its tests. If any is changed or untracked, log and stop. The same when the checkout isn't `main` (or `master`), or a rebase, merge, cherry-pick, revert or bisect is going on: the gate rolls out main only. Git runs with `--no-optional-locks`, so the gate never takes the index lock from someone working in the repo.
    - The patcher fingerprint is the last commit that touched them. Outside git, it is a hash of their contents.
    - A git that fails (an Xcode license not yet accepted, say) counts as uncommitted: the gate can't tell.
-   - After a day of waiting, one notification says why ("Update-Schleuse pausiert").
+   - After a day of waiting, one notification says why ("Update-Schleuse pausiert"). A Claude Code it finds unpatched while it waits is said at once, once per version: nothing else will patch it.
 3. **Each gated editor** (VS Code Insiders, VS Code, where the app and Claude Code are installed):
    1. **Installed version.** Find it with `activeExtensionDir`, and wait (up to 60 s) until the folder is complete.
    2. **Keep it patched with the current patcher.** If this version and fingerprint haven't been checked yet, check its original files in a sandbox.
       - Pass: if the installed files differ from the sandbox's output, patch the folder and confirm it is byte-identical to the sandbox. Notify "jetzt gepatcht" (it was unpatched) or "Patch aktualisiert".
-      - Fail on an unpatched folder (a version from outside the gate): reinstall the last good VSIX, patch it and notify. Without a last good VSIX, patch anyway and notify which checks failed.
+      - Fail on an unpatched folder (a version from outside the gate): go back to the last good version and notify. While its folder is still on disk (VS Code deletes obsolete folders only at its next start), that happens in place: the folder is checked with the current patcher, its saved `extensions.json` entry goes back in, pinned, and it comes off `.obsolete`. Otherwise its VSIX is downloaded and installed. Without a good version to go back to, or when it fails too, patch anyway and notify which checks failed. A patcher that throws on the version is said as such.
       - Fail on a folder that is already patched: leave its patch alone. Notify once that the current patcher fails on it.
    3. **Pin** whatever stays installed, in place. A version the gate installed from a VSIX is pinned already.
    4. **Upgrade.** Ask the Marketplace for the newest stable version for this platform whose engine range fits the editor's version. If it is newer than the installed one, and not already held with the same fingerprint:
@@ -91,14 +98,16 @@ The check runs in a sandbox under `~/.cce-patch/`, holding only the files the pa
 `patchOne` patches it with the same feature set as the installed copy: the phone remote is on when the installed folder has `cce-remote/`, and on by default. It fails when:
 - any verify line fails;
 - `Bun.Transpiler.scan` can't parse the patched `extension.js` or `webview/index.js`;
-- the smoke test finds a difference that the original doesn't have.
+- the smoke test finds a difference that the original doesn't have, in two runs (a failure in one run only is a warning).
+
+A patcher that throws fails the check too, with its error.
 
 The smoke test runs in headless system Chrome (or another Chromium browser in `/Applications`) through the DevTools protocol, with a throwaway profile. It doesn't depend on minified names, except in its row part, which finds them from the bundle.
 
-The real webview boots without VS Code. Given a stub `acquireVsCodeApi`, `#root` and `#claude-error`, it starts (`CLAUDE_PANEL_STARTED`) and renders the chat with the docked panel (tried on 2.1.341). Each page loads the bundle as a module, original and patched alike:
+The real webview boots without VS Code. Given a stub `acquireVsCodeApi`, `#root` and `#claude-error`, it starts (`CLAUDE_PANEL_STARTED`) and renders the chat's layout with the docked panel (tried on 2.1.220 and 2.1.341; the message field never shows in the stub). Each page loads the bundle as a module, original and patched alike. Each DevTools command has 30 s and each run 5 minutes: a patched page that stops answering fails.
 
 - **Boot.** The patched webview starts whenever the original does. It adds no uncaught error the original doesn't have.
-- **Panel.** The patched page shows the panel, docked:
+- **Panel.** Where the original renders the app layout's body (the element the patch lays out as a row, found as `patch.ts` finds it), the patched page shows the panel, docked:
   - `.cce-sash` is present;
   - the dropdown element has `position: relative`;
   - the chat body lays out as a row;
@@ -119,22 +128,23 @@ If a part can't run (no browser, names not found, or the original itself doesn't
 ### State, notifications, agent
 
 - **State.** `~/.cce-patch/update-gate.json` (`CCE_PATCH_HOME` overrides the folder, for tests). Per editor it holds:
-  - the last good version and its VSIX;
+  - the last good version, its folder and its `extensions.json` entry (for a rollback in place);
+  - the folder the gate pinned;
   - the held version, its failed checks and the fingerprint;
   - the check results per version and fingerprint;
   - what was notified.
 
-  It is written atomically.
+  It also holds since when every run has failed: after a day of runs that all ended in an error, one notification. It is written atomically.
 - **Notifications.** `osascript` `display notification`, title "Claude Code", in German. Each one is sent once per event (version, fingerprint and failure set).
 - **Agent.** `~/Library/LaunchAgents/local.cce-patch.update-gate.plist`:
   - runs the absolute path of `bun` with `update-gate/update.ts run`;
   - `RunAtLoad`, `StartInterval` 3600;
   - `WatchPaths`: each gated editor's extensions folder and its `extensions.json`, and this repo's `.git/logs/HEAD` (a commit can let a held version in);
-  - `ProcessType` Background;
+  - `ProcessType` Standard (Background throttles CPU and I/O, and the check renders a browser);
   - log in `~/Library/Logs/cce-patch/update-gate.log`, renamed to `.1` past 5 MB.
 
   launchd can read the repo on the external volume (tested with a temporary agent).
-- **`update.ts install-agent`** refuses while the patcher isn't committed. Otherwise it runs one pass right away, which pins each gated editor's Claude Code in place and shows its result in the terminal, then bootstraps the agent. **`uninstall-agent`** boots it out and deletes the plist, and says how to turn auto-update back on: the extension's context menu, **Auto Update**.
+- **`update.ts install-agent`** refuses while the patcher isn't released. Otherwise it runs one pass right away, which pins each gated editor's Claude Code in place and shows its result in the terminal, then bootstraps the agent and sends a test notification (macOS lists `osascript`'s under Script Editor). **`uninstall-agent`** boots it out, deletes the plist and takes off the gate's pin.
 - **`status`** prints, per editor: the installed version, whether it's pinned and patched, the Marketplace's newest version, and what's held. It also shows the agent and the last run.
 - **`check [version | --dir <folder>]`** runs the check without installing anything, for whoever fixes the patcher.
 
@@ -148,8 +158,10 @@ If a part can't run (no browser, names not found, or the original itself doesn't
 
   No verify line may pass because its anchor is gone: the gate trusts them.
 - The list gate (`localSessions:X?…:[]`) and its verify line look inside the bracket-matched props of the mount, instead of within 600 characters of it.
-- **`activeExtensionDir`**: the folder that `extensions.json` names for `anthropic.claude-code`, else the newest folder not listed in `.obsolete`, else the newest folder.
-- `--revert` also removes the gate's LaunchAgent, if there is one, and says that Claude Code stays pinned.
+- **`activeExtensionDir`**: the folder that `extensions.json` names for `anthropic.claude-code`, else the newest Claude Code folder not listed in `.obsolete`. A readable `extensions.json` without an entry means not installed, and an obsolete folder is never taken.
+- The stylesheet verify lines fail from 2.1.340 on when a class they style isn't in the bundle; older versions lack some by design, so there one rule is enough.
+- Patched files are written to a temporary file and renamed into place.
+- `--revert` also removes the gate's LaunchAgent, if there is one, and takes off the gate's pin.
 
 ## Left to the builder
 
