@@ -32,6 +32,8 @@ export interface CheckResult {
   warnings: string[];
   /** sha256 of each patched file, by path relative to the extension folder. */
   outputs: Record<string, string>;
+  /** The only failures come from a smoke run whose repeat couldn't run: a later run checks again. */
+  retry?: boolean;
 }
 
 export type Source = { vsix: string } | { dir: string };
@@ -116,7 +118,7 @@ const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
  * boot), so a failure counts when both runs see it, and one seen once is a warning. A second run
  * that can't run keeps the first run's failures.
  */
-async function smokeChecked(smoke: SmokeFn, sandbox: string, remote: boolean, timeoutMs: number): Promise<{ failed: string[]; warnings: string[] }> {
+async function smokeChecked(smoke: SmokeFn, sandbox: string, remote: boolean, timeoutMs: number): Promise<{ failed: string[]; warnings: string[]; unconfirmed?: boolean }> {
   let first: SmokeResult;
   try {
     first = await smokeOnce(smoke, sandbox, remote, timeoutMs);
@@ -128,7 +130,7 @@ async function smokeChecked(smoke: SmokeFn, sandbox: string, remote: boolean, ti
   try {
     second = await smokeOnce(smoke, sandbox, remote, timeoutMs);
   } catch (e) {
-    return { failed: first.failed, warnings: [...first.warnings, `smoke test's second run: ${errorText(e)}`] };
+    return { failed: first.failed, warnings: [...first.warnings, `smoke test's second run: ${errorText(e)}`], unconfirmed: true };
   }
   const both = first.failed.filter((f) => second.failed.includes(f));
   const once = [...new Set([...first.failed, ...second.failed])].filter((f) => !both.includes(f));
@@ -170,13 +172,16 @@ export async function checkSource(src: Source, remote: boolean, smoke: SmokeFn |
       }
     }
 
+    let retry = false;
     if (smoke) {
       const result = await smokeChecked(smoke, sandbox, remote, smokeTimeoutMs);
+      // Held for now, checked again next run: one run's failure the repeat couldn't confirm.
+      retry = !!result.unconfirmed && failed.length === 0;
       failed.push(...result.failed);
       warnings.push(...result.warnings);
     }
 
-    return { ok: failed.length === 0, version, failed, warnings, outputs: outputHashes(sandbox) };
+    return { ok: failed.length === 0, version, failed, warnings, outputs: outputHashes(sandbox), ...(retry ? { retry: true } : {}) };
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

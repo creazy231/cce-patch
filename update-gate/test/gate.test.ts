@@ -22,6 +22,8 @@ class World {
   onCheck: (version: string) => void = () => {};
   /** Failed checks per version (missing: passes). */
   failing: Record<string, string[]> = {};
+  /** Versions whose failure the smoke test couldn't confirm (a retry next run). */
+  unconfirmed = new Set<string>();
   /** apply() writes something other than the check's outputs. */
   applyDiffers = false;
   /** apply() throws, as a patcher that breaks on a version does. */
@@ -30,6 +32,11 @@ class World {
   calls: string[] = [];
   notes: string[] = [];
   logs: string[] = [];
+  /** Folders listed in `.obsolete`. */
+  obsolete = new Set<string>();
+  /** The state as each save() wrote it, and the calls made by then. */
+  saved: { state: GateState; calls: number }[] = [];
+  state: GateState | undefined;
 
   outputs(version: string) {
     return { "webview/index.js": `${version}@${this.fingerprint}` };
@@ -55,7 +62,8 @@ class World {
         this.calls.push(`check ${"vsix" in src ? "vsix" : "dir"} ${version} remote=${remote}`);
         this.onCheck(version);
         const failed = this.failing[version] ?? [];
-        return { ok: failed.length === 0, version, failed, warnings: [], outputs: this.outputs(version) };
+        const retry = failed.length > 0 && this.unconfirmed.has(version) ? { retry: true } : {};
+        return { ok: failed.length === 0, version, failed, warnings: [], outputs: this.outputs(version), ...retry };
       },
       install: (_e, vsix) => {
         this.calls.push(`install ${vsix}`);
@@ -81,6 +89,12 @@ class World {
       },
       hashes: (dir) => this.hashes[dir] ?? {},
       markObsolete: (_extDir, keep) => this.calls.push(`obsolete keep ${keep}`),
+      unobsolete: (_extDir, dir) => {
+        if (!this.obsolete.delete(dir)) return false;
+        this.calls.push(`unobsolete ${dir}`);
+        return true;
+      },
+      save: () => this.saved.push({ state: structuredClone(this.state!), calls: this.calls.length }),
       pin: (_e, dir) => {
         this.calls.push(`pin ${dir}`);
         if (this.installed?.dir !== dir || this.installed.pinned) return false;
@@ -94,6 +108,7 @@ class World {
     };
   }
   async run(state: GateState) {
+    this.state = state;
     return runGate(this.deps(), state);
   }
 }
@@ -410,6 +425,105 @@ describe("pinning", () => {
   });
 });
 
+describe("after the second review", () => {
+  test("the pin is written down before it is set, so a run stopped right after still knows it as its own", async () => {
+    const w = new World();
+    w.installed = { dir: "/ext/cc-2.1.341-darwin-arm64", version: "2.1.341", pinned: false, patched: true, remote: true };
+    w.hashes["/ext/cc-2.1.341-darwin-arm64"] = { "webview/index.js": "2.1.341@fp1" };
+    const state = checkedState();
+    delete state.editors[EDITOR.label].pinnedDir;
+    await w.run(state);
+    const pinAt = w.calls.indexOf("pin /ext/cc-2.1.341-darwin-arm64");
+    expect(pinAt).toBeGreaterThanOrEqual(0);
+    const before = w.saved.find((x) => x.calls <= pinAt && x.state.editors[EDITOR.label].pinnedDir === "/ext/cc-2.1.341-darwin-arm64");
+    expect(before?.state.editors[EDITOR.label].good?.version).toBe("2.1.341");
+  });
+
+  test("an installed version is written down right after the install", async () => {
+    const w = new World();
+    w.latest = "2.1.342";
+    await w.run(checkedState());
+    const installAt = w.calls.indexOf("install /vsix/cc-2.1.342.vsix");
+    const after = w.saved.find((x) => x.calls > installAt && x.state.editors[EDITOR.label].pinnedDir === "/ext/cc-2.1.342");
+    expect(after?.state.editors[EDITOR.label].good?.version).toBe("2.1.342");
+  });
+
+  test("a VSIX rollback whose run stopped before writing the state: still the gate's pin, and updates go on", async () => {
+    const w = new World();
+    // The state as written before the rollback: good was 2.1.341 in its gallery folder, now gone.
+    const state = checkedState();
+    state.editors[EDITOR.label].good = { version: "2.1.341", dir: "/ext/cc-2.1.341-darwin-arm64", entry: { at: "/ext/cc-2.1.341-darwin-arm64" } };
+    state.editors[EDITOR.label].pinnedDir = "/ext/cc-2.1.341-darwin-arm64";
+    // On disk: the rollback's VSIX copy of 2.1.341, pinned by the CLI and patched.
+    w.installed = { dir: "/ext/cc-2.1.341", version: "2.1.341", pinned: true, patched: true, remote: true };
+    w.latest = "2.1.343";
+    const summary = await w.run(state);
+    expect(summary).not.toContain("outside");
+    expect(w.calls).toContain("install /vsix/cc-2.1.343.vsix");
+    expect(state.editors[EDITOR.label].pinnedDir).toBe("/ext/cc-2.1.343");
+  });
+
+  test("a version someone else pinned doesn't become the good one", async () => {
+    const w = new World();
+    w.installed = { dir: "/ext/cc-2.1.340-darwin-arm64", version: "2.1.340", pinned: true, patched: false, remote: false };
+    const state = checkedState();
+    await w.run(state);
+    expect(w.calls).toContain("apply /ext/cc-2.1.340-darwin-arm64 remote=true");
+    expect(state.editors[EDITOR.label].good?.version).toBe("2.1.341");
+  });
+
+  test("the installed folder is taken off .obsolete: VS Code would delete it at its next start", async () => {
+    const w = new World();
+    w.obsolete.add("/ext/cc-2.1.341");
+    w.obsolete.add("/ext/cc-2.1.340");
+    const summary = await w.run(checkedState());
+    expect(w.calls).toEqual(["unobsolete /ext/cc-2.1.341"]);
+    expect([...w.obsolete]).toEqual(["/ext/cc-2.1.340"]);
+    expect(summary).toBe("VS Code Insiders: 2.1.341 up to date");
+  });
+
+  test("Claude Code changing during the rollback's check: nothing patched or pinned, the next run looks again", async () => {
+    const w = new World();
+    w.fingerprint = "fp2";
+    w.installed = { dir: "/ext/cc-2.1.342-darwin-arm64", version: "2.1.342", pinned: false, patched: false, remote: false };
+    w.latest = "2.1.343";
+    w.failing["2.1.342"] = ["isOpen forced true"];
+    w.onDisk.add("/ext/cc-2.1.341");
+    w.onCheck = (version) => {
+      if (version === "2.1.341") w.installed = { dir: "/ext/cc-2.1.343-darwin-arm64", version: "2.1.343", pinned: false, patched: false, remote: false };
+    };
+    const summary = await w.run(checkedState());
+    expect(w.calls).toEqual(["check dir 2.1.342 remote=true", "check dir 2.1.341 remote=true"]);
+    expect(w.notes).toEqual([]);
+    expect(summary).toBe("VS Code Insiders: Claude Code changed during the check of 2.1.341: next run; Claude Code changed during this run: next run");
+  });
+
+  test("a failure the smoke test couldn't confirm holds the version for now; the next run checks it again", async () => {
+    const w = new World();
+    w.latest = "2.1.342";
+    w.failing["2.1.342"] = ["status dots follow the session (smoke)"];
+    w.unconfirmed.add("2.1.342");
+    const state = checkedState();
+    await w.run(state);
+    expect(state.editors[EDITOR.label].held).toMatchObject({ version: "2.1.342", retry: true });
+    expect(state.editors[EDITOR.label].checks?.["2.1.342@fp1"]).toBeUndefined();
+    delete w.failing["2.1.342"];
+    w.calls = [];
+    await w.run(state);
+    expect(w.calls).toEqual(["download 2.1.342", "check vsix 2.1.342 remote=true", "install /vsix/cc-2.1.342.vsix", "apply /ext/cc-2.1.342 remote=true", "obsolete keep /ext/cc-2.1.342"]);
+    expect(state.editors[EDITOR.label].held).toBeUndefined();
+  });
+
+  test("an upgrade takes a check already made for the same version and patcher", async () => {
+    const w = new World();
+    w.latest = "2.1.342";
+    const state = checkedState();
+    state.editors[EDITOR.label].checks!["2.1.342@fp1"] = { version: "2.1.342", fingerprint: "fp1", ok: true, failed: [], warnings: [], at: "x", outputs: { "webview/index.js": "2.1.342@fp1" } };
+    await w.run(state);
+    expect(w.calls).toEqual(["download 2.1.342", "install /vsix/cc-2.1.342.vsix", "apply /ext/cc-2.1.342 remote=true", "obsolete keep /ext/cc-2.1.342"]);
+  });
+});
+
 describe("pinOf", () => {
   const at = (dir: string, version: string, pinned = true): Installed => ({ dir, version, pinned, patched: true, remote: true });
   const st = { good: { version: "2.1.341" }, pinnedDir: "/ext/cc-2.1.341" };
@@ -417,9 +531,12 @@ describe("pinOf", () => {
     expect(pinOf(at("/ext/cc-2.1.342", "2.1.342", false), st)).toBe("none");
     expect(pinOf(at("/ext/cc-2.1.341", "2.1.341"), st)).toBe("gate");
     expect(pinOf(at("/ext/cc-2.1.342-darwin-arm64", "2.1.342"), st)).toBe("gate");
-    expect(pinOf(at("/ext/cc-2.1.341-darwin-arm64", "2.1.341"), st)).toBe("outside");
     expect(pinOf(at("/ext/cc-2.1.340", "2.1.340"), st)).toBe("outside");
     expect(pinOf(at("/ext/cc-2.1.342", "2.1.342"), {})).toBe("outside");
+  });
+
+  test("a pin on the good version in another folder is the gate's: a VSIX it installed before its run stopped", () => {
+    expect(pinOf(at("/ext/cc-2.1.341-darwin-arm64", "2.1.341"), st)).toBe("gate");
   });
 });
 

@@ -19,7 +19,7 @@ import { basename, join, resolve } from "path";
 import { compareVersions, patchOne } from "../patch.ts";
 import { AGENT_LABEL, agentInstalled, agentLoaded, agentWatchPaths, gateLogFile, installAgent, uninstallAgent } from "./lib/agent.ts";
 import { checkSource, isComplete, outputHashes, type Source } from "./lib/check.ts";
-import { gatedEditors, installed, installVsix, markObsolete, pinInstalled, reinstate, waitComplete, type GatedEditor } from "./lib/editors.ts";
+import { gatedEditors, installed, installVsix, markObsolete, pinInstalled, reinstate, unobsolete, waitComplete, type GatedEditor } from "./lib/editors.ts";
 import { pauseForEdits, pinOf, runGate, type GateDeps } from "./lib/gate.ts";
 import { downloadVsix, latestVersion } from "./lib/marketplace.ts";
 import { releasePins } from "./lib/release.ts";
@@ -65,7 +65,7 @@ function rotateLog(): void {
   } catch {}
 }
 
-function deps(fingerprint: string, editors: GatedEditor[]): GateDeps {
+function deps(fingerprint: string, editors: GatedEditor[], save: () => void): GateDeps {
   return {
     editors: () => editors,
     installed,
@@ -81,6 +81,8 @@ function deps(fingerprint: string, editors: GatedEditor[]): GateDeps {
     apply: (dir, remote) => patchOne(dir, `Claude Code (${basename(dir)})`, false, remote),
     hashes: outputHashes,
     markObsolete,
+    unobsolete,
+    save,
     notify,
     log,
     fingerprint,
@@ -109,7 +111,7 @@ async function pass(): Promise<string | undefined> {
       saveState(state);
       return `waiting: ${waitingFor(patcher)}`;
     }
-    const summary = await runGate(deps(patcher.fingerprint, gatedEditors()), state);
+    const summary = await runGate(deps(patcher.fingerprint, gatedEditors(), () => saveState(state)), state);
     saveState(state);
     pruneVsix(keptVersions(state), 2);
     return summary;

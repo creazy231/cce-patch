@@ -639,10 +639,11 @@ function mountPropsRange(code: string, mountEsc: string): { open: number; close:
 
 /**
  * Whether the forced mount still builds the sessions list only while the dropdown is open
- * (`localSessions:z?…:[]`, 2.1.309), looked up as the props object's own key: a value with an
- * empty list for a branch of a condition, in any form (`z&&!q?…:[]`, `!z?[]:…`). Undefined when
- * there is no forced mount or no such key (renamed: nobody knows), so the verify line fails
- * rather than passes.
+ * (`localSessions:z?…:[]`, 2.1.309), looked up as the props object's own key: a value that is
+ * conditional at its top level, in any form (`z&&!q?…:[]`, `!z?[]:…`, `z?…:EMPTY`, `z&&…`).
+ * Only a plain list passes; a condition that isn't a gate holds a version for a look, where a
+ * gate taken for none would install an empty panel. Undefined when there is no forced mount or
+ * no such key (renamed: nobody knows), so the verify line fails rather than passes.
  */
 export function sessionsListGated(code: string, mountEsc: string): boolean | undefined {
   const props = mountPropsRange(code, mountEsc);
@@ -652,8 +653,31 @@ export function sessionsListGated(code: string, mountEsc: string): boolean | und
   const from = at + "localSessions:".length;
   const end = scanToClose(code, from, props.close - from + 1, true);
   if (end === -1) return undefined;
-  const value = code.substring(from, end);
-  return /\?\s*\[\s*\]\s*:/.test(value) || /:\s*\[\s*\]\s*$/.test(value);
+  return topLevelCondition(code.substring(from, end));
+}
+
+/**
+ * Whether an expression is conditional at its top level: a `?:` (not `?.` or `??`) or a `&&`.
+ * Nested brackets and strings are skipped (a template whole). `a?.5:1` is a condition.
+ */
+export function topLevelCondition(expr: string): boolean {
+  let depth = 0;
+  for (let i = 0; i < expr.length; i++) {
+    const c = expr[i];
+    if (c === '"' || c === "'" || c === "`") {
+      for (i++; i < expr.length && expr[i] !== c; i++) if (expr[i] === "\\") i++;
+      continue;
+    }
+    if (c === "(" || c === "[" || c === "{") depth++;
+    else if (c === ")" || c === "]" || c === "}") depth--;
+    else if (depth === 0 && c === "?") {
+      const next = expr[i + 1];
+      if (next === "?" || expr[i - 1] === "?") continue;
+      if (next === "." && !/\d/.test(expr[i + 2] ?? "")) continue;
+      return true;
+    } else if (depth === 0 && c === "&" && expr[i + 1] === "&") return true;
+  }
+  return false;
 }
 
 /**

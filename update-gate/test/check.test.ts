@@ -101,8 +101,16 @@ describe("checkSource", () => {
       if (n++ > 0) throw new Error("browser crashed");
       return { ran: true, failed: ["webview starts (smoke)"], warnings: [] };
     }, () => report([]));
-    expect(result).toMatchObject({ ok: false, failed: ["webview starts (smoke)"] });
+    expect(result).toMatchObject({ ok: false, failed: ["webview starts (smoke)"], retry: true });
     expect(result.warnings).toEqual(["smoke test's second run: browser crashed"]);
+    // A verify line that failed too settles it: no retry.
+    n = 0;
+    const settled = await checkSource({ dir: src }, false, async () => {
+      if (n++ > 0) throw new Error("browser crashed");
+      return { ran: true, failed: ["webview starts (smoke)"], warnings: [] };
+    }, () => report(["status dot injected"]));
+    expect(settled.ok).toBe(false);
+    expect(settled.retry).toBeUndefined();
   });
 
   test("a smoke test that hangs is cut off: a warning", async () => {

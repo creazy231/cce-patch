@@ -26,6 +26,8 @@ export interface CheckRecord {
   remote?: boolean;
   /** sha256 of the patched files the check produced, to compare an installed copy with. */
   outputs?: Record<string, string>;
+  /** Failed only on a smoke run whose repeat couldn't run: not kept, the next run checks again. */
+  retry?: boolean;
 }
 
 export interface EditorState {
@@ -35,15 +37,16 @@ export interface EditorState {
    */
   good?: { version: string; dir?: string; entry?: unknown };
   /** A newer version that failed its check with the patcher `fingerprint`. */
-  held?: { version: string; failed: string[]; fingerprint: string; at: string };
+  held?: { version: string; failed: string[]; fingerprint: string; at: string; retry?: boolean };
   /** Checks done, keyed `version@fingerprint`. */
   checks?: Record<string, CheckRecord>;
   /** Whether the installed copy has the phone remote (`cce-remote/`), last seen. */
   remote?: boolean;
   /**
    * The folder the gate pinned: its own pin, a VSIX it installed, a rollback. A pin on another
-   * folder is someone else's ("Install Specific Version…", an update clicked by hand): that
-   * version stays, patched, and isn't updated. `uninstall-agent` takes off the gate's pin only.
+   * folder with a version older than the good one is someone else's (Install Specific Version…):
+   * that version stays, patched, and isn't updated (`pinOf`). `uninstall-agent` takes off the
+   * gate's pin only.
    */
   pinnedDir?: string;
 }

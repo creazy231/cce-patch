@@ -135,11 +135,7 @@ export function reinstate(e: GatedEditor, dir: string, entry: unknown): boolean 
   const at = listed.findIndex(isClaude);
   if (at === -1) return false;
 
-  const obsolete = readObsolete(e.extDir);
-  if (obsolete[basename(dir)]) {
-    delete obsolete[basename(dir)];
-    writeWhole(join(e.extDir, ".obsolete"), JSON.stringify(obsolete));
-  }
+  unobsolete(e.extDir, dir);
   const saved = entry as Record<string, any>;
   const next = listed.filter((x) => !isClaude(x));
   next.splice(at, 0, { ...saved, metadata: { ...(saved.metadata ?? {}), pinned: true } });
@@ -168,6 +164,15 @@ export function installVsix(e: GatedEditor, vsix: string, run: Runner = spawnRun
     const said = `${r.stdout}${r.stderr}`.trim().split("\n").filter((l) => !/DeprecationWarning|--trace-deprecation/.test(l)).slice(-3).join(" ");
     throw new Error(`installing ${basename(vsix)} into ${e.label} failed: ${said || r.error?.message || `exit code ${r.status}`}`);
   }
+}
+
+/** Takes the folder off `.obsolete`, where VS Code would delete it at its next start; true when it was on. */
+export function unobsolete(extDir: string, dir: string): boolean {
+  const obsolete = readObsolete(extDir);
+  if (!obsolete[basename(dir)]) return false;
+  delete obsolete[basename(dir)];
+  writeWhole(join(extDir, ".obsolete"), JSON.stringify(obsolete));
+  return true;
 }
 
 /**

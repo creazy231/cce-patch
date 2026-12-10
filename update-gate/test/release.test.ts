@@ -50,6 +50,24 @@ describe("releasePins", () => {
     expect(pinnedNow(e)).toBe(true);
   });
 
+  test("a pin on the good version in a folder a stopped run didn't write down is the gate's: taken off", () => {
+    const e = editor("anthropic.claude-code-2.1.341", true);
+    const state = emptyState();
+    state.editors[e.label] = { good: { version: "2.1.341" }, pinnedDir: join(e.extDir, "anthropic.claude-code-2.1.341-darwin-arm64") };
+    saveState(state);
+    expect(releasePins([e])).toEqual(["VS Code Insiders: Claude Code 2.1.341"]);
+    expect(pinnedNow(e)).toBe(false);
+  });
+
+  test("an older version someone pinned stays", () => {
+    const e = editor("anthropic.claude-code-2.1.340-darwin-arm64", true);
+    const state = emptyState();
+    state.editors[e.label] = { good: { version: "2.1.341" }, pinnedDir: join(e.extDir, "anthropic.claude-code-2.1.341-darwin-arm64") };
+    saveState(state);
+    expect(releasePins([e])).toEqual([]);
+    expect(pinnedNow(e)).toBe(true);
+  });
+
   test("a gate that never ran: nothing is read or written", () => {
     const e = editor("anthropic.claude-code-2.1.341-darwin-arm64", true);
     expect(releasePins([e])).toEqual([]);

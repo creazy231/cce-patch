@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
-import { gatedEditors, installed, installVsix, markObsolete, pinInstalled, reinstate, unpinInstalled, waitComplete, type GatedEditor } from "../lib/editors.ts";
+import { gatedEditors, installed, installVsix, markObsolete, pinInstalled, reinstate, unobsolete, unpinInstalled, waitComplete, type GatedEditor } from "../lib/editors.ts";
 
 let root = "";
 beforeEach(() => {
@@ -175,6 +175,17 @@ describe("installVsix", () => {
   test("a failing CLI throws with its last words", () => {
     expect(() => installVsix(editor, "/vsix/cc.vsix", () => ({ status: 1, stdout: "", stderr: "Failed Installing Extensions: cc.vsix\n" }))).toThrow("Failed Installing Extensions");
     expect(() => installVsix({ ...editor, cli: undefined }, "/vsix/cc.vsix")).toThrow("command-line tool");
+  });
+});
+
+describe("unobsolete", () => {
+  test("takes the folder off .obsolete and keeps the rest; false when it wasn't there", () => {
+    const extDir = join(root, "ext");
+    const dir = claudeFolder(extDir, "anthropic.claude-code-2.1.341-darwin-arm64", "2.1.341");
+    writeFileSync(join(extDir, ".obsolete"), JSON.stringify({ "vivswan.litellm-1.0.1": true, "anthropic.claude-code-2.1.341-darwin-arm64": true }));
+    expect(unobsolete(extDir, dir)).toBe(true);
+    expect(JSON.parse(readFileSync(join(extDir, ".obsolete"), "utf8"))).toEqual({ "vivswan.litellm-1.0.1": true });
+    expect(unobsolete(extDir, dir)).toBe(false);
   });
 });
 

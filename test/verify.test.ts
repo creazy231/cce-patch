@@ -38,6 +38,21 @@ describe("sessionsListGated (the mount's own props, bracket-matched)", () => {
     expect(sessionsListGated(`b(Q,{isOpen:!0,onClose:()=>{},localSessions:z ? S.l() : [ ]})`, "Q")).toBe(true);
   });
 
+  test("any condition at the value's top level is a gate, whatever its empty branch is", () => {
+    expect(sessionsListGated(`b(Q,{isOpen:!0,onClose:()=>{},localSessions:z?S.l():Ve,x:1})`, "Q")).toBe(true);
+    expect(sessionsListGated(`b(Q,{isOpen:!0,onClose:()=>{},localSessions:z?S.l():void 0})`, "Q")).toBe(true);
+    expect(sessionsListGated(`b(Q,{isOpen:!0,onClose:()=>{},localSessions:z&&S.l(),x:1})`, "Q")).toBe(true);
+    expect(sessionsListGated(`b(Q,{isOpen:!0,onClose:()=>{},localSessions:z?.5:1})`, "Q")).toBe(true);
+  });
+
+  test("optional chaining, a nullish or || default, and conditions inside calls or strings are no gate", () => {
+    expect(sessionsListGated(`b(Q,{isOpen:!0,onClose:()=>{},localSessions:S?.l?.()??[],x:1})`, "Q")).toBe(false);
+    expect(sessionsListGated(`b(Q,{isOpen:!0,onClose:()=>{},localSessions:S.l()||[],x:1})`, "Q")).toBe(false);
+    expect(sessionsListGated(`b(Q,{isOpen:!0,onClose:()=>{},localSessions:S.l(z?1:2,"a?b:c"),x:1})`, "Q")).toBe(false);
+    // 2.1.220's list, sorted in place.
+    expect(sessionsListGated(`b(Q,{isOpen:!0,onClose:()=>{},localSessions:[...e.sessions.value].sort((P,te)=>te.t.value-P.t.value),x:1})`, "Q")).toBe(false);
+  });
+
   test("a default for a missing list is no gate, and the value ends at the next key", () => {
     expect(sessionsListGated(`b(Q,{isOpen:!0,onClose:()=>{},localSessions:S.l()??[],x:1})`, "Q")).toBe(false);
     expect(sessionsListGated(`b(Q,{isOpen:!0,onClose:()=>{},localSessions:S.l(),remoteSessions:z?S.r():[]})`, "Q")).toBe(false);

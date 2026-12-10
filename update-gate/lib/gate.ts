@@ -35,6 +35,13 @@ export interface GateDeps {
   apply(dir: string, remote: boolean): PatchReport;
   hashes(dir: string): Record<string, string>;
   markObsolete(extDir: string, keepDir: string): void;
+  /** Takes the folder off `.obsolete` (VS Code would delete it at its next start); true when it was on. */
+  unobsolete(extDir: string, dir: string): boolean;
+  /**
+   * Writes the state now: before a pin, after an install and after each editor, so a run that
+   * stops part-way (a crash, logout, the watchdog) doesn't forget whose pin it is.
+   */
+  save(): void;
   notify(subtitle: string, message: string): void;
   log(line: string): void;
   /** The patcher's commit (or content hash): a check holds for one version and one fingerprint. */
@@ -58,6 +65,20 @@ function message(err: unknown): string {
 
 /** What `good` keeps of an installed copy: enough to put it back in place. */
 const goodOf = (inst: Installed): NonNullable<EditorState["good"]> => ({ version: inst.version, dir: inst.dir, entry: inst.entry });
+
+/**
+ * Who pinned the installed copy. A pin on a folder the gate didn't pin, on a version older than
+ * the good one, is someone else's (Install Specific Version…): that version stays. A pin on the
+ * good version or a newer one is the gate's: VS Code's Update button and the CLI carry the gate's
+ * pin over to the version they install (`pinned` stays as it was), and a run that stopped right
+ * after installing a VSIX didn't get to write down its folder. Before there is a good version,
+ * every pin is someone else's.
+ */
+export function pinOf(inst: Installed, st: EditorState): "none" | "gate" | "outside" {
+  if (!inst.pinned) return "none";
+  if (inst.dir === st.pinnedDir || (!!st.good && compareVersions(inst.version, st.good.version) >= 0)) return "gate";
+  return "outside";
+}
 
 class Pass {
   /** What went wrong in this run, for the notice after a day of failing runs. */
@@ -90,8 +111,10 @@ class Pass {
   async check(st: EditorState, src: Source, remote: boolean): Promise<CheckRecord> {
     const r = await this.deps.check(src, remote);
     const rec: CheckRecord = { version: r.version, fingerprint: this.deps.fingerprint, remote, ok: r.ok, failed: r.failed, warnings: r.warnings, at: this.at, outputs: r.outputs };
+    if (r.retry) rec.retry = true;
     st.checks ??= {};
-    st.checks[this.key(r.version, remote)] = rec;
+    // A failure the smoke test couldn't confirm isn't kept: the next run checks again.
+    if (!r.retry) st.checks[this.key(r.version, remote)] = rec;
     const keys = Object.keys(st.checks);
     for (const old of keys.slice(0, Math.max(0, keys.length - MAX_CHECKS))) delete st.checks[old];
     this.deps.log(`check ${r.version}: ${r.ok ? "passed" : `FAILED ${r.failed.join(", ")}`}${r.warnings.length ? ` (warnings: ${r.warnings.join("; ")})` : ""}`);
@@ -155,7 +178,8 @@ class Pass {
     const missing = featureNames(rec.failed);
     st.good = goodOf(back);
     st.pinnedDir = back.dir;
-    st.held = { version: inst.version, failed: rec.failed, fingerprint: fp, at: this.at };
+    st.held = { version: inst.version, failed: rec.failed, fingerprint: fp, at: this.at, ...(rec.retry ? { retry: true } : {}) };
+    this.deps.save();
     // Said again the next day: VS Code putting the same version in again is news.
     this.notifyOnce(
       `rollback:${inst.version}@${fp}:${this.at.slice(0, 10)}`,
@@ -182,8 +206,9 @@ class Pass {
         else this.notifyOnce(`patched:${key}`, `Claude Code ${inst.version} ist jetzt gepatcht`, "Kam ohne die Update-Schleuse, hat die Prüfung bestanden. Fenster neu laden.");
         done = inst.patched ? `${inst.version} patch updated` : `${inst.version} patched`;
       }
-      // Good only once its patch is the checked one.
-      st.good = goodOf(inst);
+      // Good only once its patch is the checked one, and only on the gate's own pin: a version
+      // someone else chose would lower the bar for whose pin is whose (`pinOf`).
+      if (ownPin) st.good = goodOf(inst);
       return done;
     }
 
@@ -194,6 +219,7 @@ class Pass {
       try {
         const back = await this.rollback(e, st, inst, rec, good, remote);
         if (back) return back;
+        if (!this.still(e, inst.dir)) return `Claude Code changed during the check of ${good.version}: next run`;
       } catch (err) {
         this.deps.log(`${e.label}: going back to ${good.version} failed: ${message(err)}`);
         this.errors.push(`${e.label}: going back to ${good.version}: ${message(err)}`);
@@ -238,12 +264,12 @@ class Pass {
       if (st.held && compareVersions(st.held.version, current.version) <= 0) delete st.held;
       return `${current.version} up to date`;
     }
-    if (st.held?.version === latest.version && st.held.fingerprint === fp) return `${latest.version} held (${featureNames(st.held.failed)}), on ${current.version}`;
+    if (st.held?.version === latest.version && st.held.fingerprint === fp && !st.held.retry) return `${latest.version} held (${featureNames(st.held.failed)}), on ${current.version}`;
 
     const vsix = await this.deps.download(latest.version);
-    const rec = await this.check(st, { vsix }, remote);
+    const rec = st.checks?.[this.key(latest.version, remote)] ?? (await this.check(st, { vsix }, remote));
     if (!rec.ok) {
-      st.held = { version: latest.version, failed: rec.failed, fingerprint: fp, at: this.at };
+      st.held = { version: latest.version, failed: rec.failed, fingerprint: fp, at: this.at, ...(rec.retry ? { retry: true } : {}) };
       this.notifyOnce(
         `held:${latest.version}:${rec.failed.join("|")}`,
         `Claude Code ${latest.version} zurückgehalten`,
@@ -255,11 +281,13 @@ class Pass {
     const done = this.installAndPatch(e, vsix, latest.version, remote, rec.outputs);
     st.pinnedDir = done.inst.dir;
     if (!done.ok) {
+      this.deps.save();
       this.mismatch(latest.version);
       return `${latest.version} installed, but its patch differs from the check`;
     }
     st.good = goodOf(done.inst);
     delete st.held;
+    this.deps.save();
     this.notifyOnce(`ready:${latest.version}`, `Claude Code ${latest.version} ist bereit`, "Gepatcht und geprüft. Fenster neu laden (Developer: Reload Window).");
     return `${latest.version} installed`;
   }
@@ -275,17 +303,29 @@ class Pass {
     st.remote = remote;
     const ownPin = pinOf(inst, st) !== "outside";
     const kept = await this.keepPatched(e, st, inst, remote, ownPin);
-    if (!ownPin) return [kept, `${inst.version} pinned outside the gate: not updated`].filter(Boolean).join("; ");
-    // Whatever stays installed is pinned: from now on only the gate updates Claude Code.
     const now = this.deps.installed(e);
+    // An installed folder must never be on `.obsolete`: VS Code would drop it at its next start.
+    if (now && this.deps.unobsolete(e.extDir, now.dir)) this.deps.log(`${e.label}: took ${now.dir} off .obsolete`);
+    if (!ownPin) return [kept, `${inst.version} pinned outside the gate: not updated`].filter(Boolean).join("; ");
+    // VS Code changed Claude Code during this run (not the gate's rollback): the next run looks at it.
+    if (now && now.dir !== inst.dir && now.dir !== st.pinnedDir) return [kept, "Claude Code changed during this run: next run"].filter(Boolean).join("; ");
+    // Whatever stays installed is pinned: from now on only the gate updates Claude Code.
     let pinned = "";
-    if (now && !now.pinned && this.deps.pin(e, now.dir)) {
+    if (now && !now.pinned) {
+      // Written down first: a run that stops right after the pin still knows it as its own.
+      const before = st.pinnedDir;
       st.pinnedDir = now.dir;
-      this.deps.log(`${e.label}: pinned Claude Code ${now.version}`);
-      pinned = `${now.version} pinned`;
+      this.deps.save();
+      if (this.deps.pin(e, now.dir)) {
+        this.deps.log(`${e.label}: pinned Claude Code ${now.version}`);
+        pinned = `${now.version} pinned`;
+      } else {
+        st.pinnedDir = before;
+      }
     } else if (now?.pinned && now.dir === inst.dir && st.pinnedDir !== now.dir) {
       // The pin VS Code carried over, on a version that stays: the gate's from now on.
       st.pinnedDir = now.dir;
+      this.deps.save();
       this.deps.log(`${e.label}: Claude Code ${now.version} came pinned, kept as the gate's pin`);
     }
     const upgraded = await this.upgrade(e, st, remote);
@@ -306,6 +346,7 @@ export async function runGate(deps: GateDeps, state: GateState): Promise<string>
       pass.errors.push(`${e.label}: ${message(err)}`);
       lines.push(`${e.label}: error: ${message(err)}`);
     }
+    deps.save();
   }
   // A run can fail for an hour (no network); a day of nothing but failing runs is said once.
   if (pass.errors.length > 0) {
@@ -334,17 +375,6 @@ const PAUSE_NOTICE_AFTER = 24 * 3600_000;
  * unseen, so it is said once. A Claude Code that runs unpatched meanwhile (`unpatched`: VS Code
  * put it in) is said at once, once per version.
  */
-/**
- * Who pinned the installed copy. A pin on a folder the gate didn't pin is someone else's (Install
- * Specific Version…), and that version stays. Not on a version newer than the good one: VS Code's
- * Update button carries the gate's pin over to the version it installs (`pinned` stays as it was).
- */
-export function pinOf(inst: Installed, st: EditorState): "none" | "gate" | "outside" {
-  if (!inst.pinned) return "none";
-  if (inst.dir === st.pinnedDir || (!!st.good && compareVersions(inst.version, st.good.version) > 0)) return "gate";
-  return "outside";
-}
-
 export function pauseForEdits(
   state: GateState,
   patcher: { dirty: string[]; error?: string; blocked?: string },
