@@ -40,33 +40,63 @@ import {
   turnRemoteAccessOff,
 } from "./remote-bridge/install.ts";
 
-const EDITOR_CONFIGS = [
+export const EDITOR_CONFIGS = [
   { label: "VS Code Insiders", extDir: join(homedir(), ".vscode-insiders", "extensions") },
   { label: "VS Code",          extDir: join(homedir(), ".vscode", "extensions") },
   { label: "Cursor",           extDir: join(homedir(), ".cursor", "extensions") },
   { label: "VSCodium",         extDir: join(homedir(), ".vscodium", "extensions") },
 ];
 
+const EXTENSION_ID = "anthropic.claude-code";
+
 function extractVersion(dirName: string): number[] {
-  const m = dirName.match(/anthropic\.claude-code-(\d+)\.(\d+)\.(\d+)/);
+  const m = dirName.match(/(\d+)\.(\d+)\.(\d+)/);
   return m ? [parseInt(m[1]), parseInt(m[2]), parseInt(m[3])] : [0, 0, 0];
+}
+
+/** Compares x.y.z versions numerically; Claude Code folder names (`anthropic.claude-code-2.1.341-darwin-arm64`) work too. */
+export function compareVersions(a: string, b: string): number {
+  const va = extractVersion(a);
+  const vb = extractVersion(b);
+  return va[0] - vb[0] || va[1] - vb[1] || va[2] - vb[2];
+}
+
+function readJson(file: string): unknown {
+  try {
+    return JSON.parse(readFileSync(file, "utf-8"));
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The Claude Code folder an editor runs: the one its `extensions.json` names. A VSIX install
+ * (the update gate's, or a rollback to an older version) leaves the other versions' folders on
+ * disk without marking them obsolete, so the newest folder isn't necessarily the installed one.
+ * Without `extensions.json`, the newest folder that `.obsolete` doesn't list, else the newest.
+ */
+export function activeExtensionDir(extDir: string): string | undefined {
+  if (!existsSync(extDir)) return undefined;
+  const listed = readJson(join(extDir, "extensions.json"));
+  if (Array.isArray(listed)) {
+    for (const entry of listed) {
+      if (String(entry?.identifier?.id ?? "").toLowerCase() !== EXTENSION_ID) continue;
+      const folder = entry.relativeLocation ?? basename(String(entry.location?.path ?? entry.location?.fsPath ?? ""));
+      if (folder && existsSync(join(extDir, folder))) return join(extDir, folder);
+    }
+  }
+  const folders = readdirSync(extDir).filter((e) => e.startsWith(`${EXTENSION_ID}-`)).sort(compareVersions);
+  const obsolete = readJson(join(extDir, ".obsolete"));
+  const live = folders.filter((f) => !(obsolete && typeof obsolete === "object" && (obsolete as Record<string, unknown>)[f]));
+  const pick = live.at(-1) ?? folders.at(-1);
+  return pick ? join(extDir, pick) : undefined;
 }
 
 function findAllExtensionDirs(): { label: string; dir: string }[] {
   const results: { label: string; dir: string }[] = [];
   for (const { label, extDir } of EDITOR_CONFIGS) {
-    if (!existsSync(extDir)) continue;
-    const entries = readdirSync(extDir)
-      .filter((e) => e.startsWith("anthropic.claude-code-"))
-      .map((e) => join(extDir, e));
-    if (entries.length > 0) {
-      entries.sort((a, b) => {
-        const va = extractVersion(a);
-        const vb = extractVersion(b);
-        return va[0] - vb[0] || va[1] - vb[1] || va[2] - vb[2];
-      });
-      results.push({ label, dir: entries[entries.length - 1] });
-    }
+    const dir = activeExtensionDir(extDir);
+    if (dir) results.push({ label, dir });
   }
   if (results.length === 0) {
     throw new Error(
@@ -94,7 +124,7 @@ function escRepl(v: string): string {
 }
 
 // ── Webview JS patches: sessions sidebar always open ──
-function patchWebviewJs(code: string): { patched: string; count: number; outsideClicks: boolean } {
+function patchWebviewJs(code: string): { patched: string; count: number; outsideClicks: boolean; listGated?: boolean } {
   let patched = code;
   let count = 0;
 
@@ -104,7 +134,7 @@ function patchWebviewJs(code: string): { patched: string; count: number; outside
 
   if (!cssModuleMatch) {
     console.log("  Could not find sessions dropdown CSS module");
-    return { patched, count, outsideClicks: true };
+    return { patched, count, outsideClicks: true, listGated: undefined };
   }
 
   const cssVar = cssModuleMatch[1];
@@ -116,7 +146,7 @@ function patchWebviewJs(code: string): { patched: string; count: number; outside
   const cssUseIdx = patched.indexOf(`${cssVar}.overlay`);
   if (cssUseIdx === -1) {
     console.log(`  Could not find ${cssVar}.overlay usage`);
-    return { patched, count, outsideClicks: true };
+    return { patched, count, outsideClicks: true, listGated: undefined };
   }
 
   // NOTE: the component name is minified and may start with `$` (e.g. `$ot` in
@@ -126,7 +156,7 @@ function patchWebviewJs(code: string): { patched: string; count: number; outside
   const allFuncMatches = [...searchBack.matchAll(/function\s+([\w$]+)\(\{isOpen:([\w$]+),/g)];
   if (allFuncMatches.length === 0) {
     console.log("  Could not find sessions dropdown function");
-    return { patched, count, outsideClicks: true };
+    return { patched, count, outsideClicks: true, listGated: undefined };
   }
   const funcMatch = allFuncMatches[allFuncMatches.length - 1];
   const funcName = funcMatch[1];
@@ -316,11 +346,13 @@ function patchWebviewJs(code: string): { patched: string; count: number; outside
 
     // Step 6b: 2.1.309 builds the list only while the dropdown is open
     // (`localSessions:z?S.listedSessions():[]`), which leaves the panel empty: build
-    // it unconditionally.
-    const openVar = escRe(renderMatch[3]);
-    const gateRe = new RegExp(`(${mountEsc},\\{isOpen:!0,onClose:[^]{0,600}?localSessions:)${openVar}\\?([^:]+):\\[\\]`);
-    if (gateRe.test(patched)) {
-      patched = patched.replace(gateRe, "$1$2");
+    // it unconditionally. Searched in the mount's own props, bracket-matched.
+    const props = mountPropsRange(patched, mountEsc);
+    const listAt = props ? topLevelKey(patched, props.open, props.close, "localSessions:") : -1;
+    const gate = listAt === -1 ? null
+      : patched.substring(listAt, props!.close).match(new RegExp(`^localSessions:${escRe(renderMatch[3])}\\?([^:]+):\\[\\]`));
+    if (gate) {
+      patched = patched.substring(0, listAt) + `localSessions:${gate[1]}` + patched.substring(listAt + gate[0].length);
       count++;
       console.log(`  Sessions list no longer built only while the dropdown is open`);
     }
@@ -338,7 +370,7 @@ function patchWebviewJs(code: string): { patched: string; count: number; outside
     console.log(`  Made onClose a no-op`);
   }
 
-  return { patched, count, outsideClicks };
+  return { patched, count, outsideClicks, listGated: sessionsListGated(patched, mountEsc) };
 }
 
 // ── Webview JS patches: drag-to-resize the sessions panel ──
@@ -547,11 +579,44 @@ function findSessionRow(code: string, cssVar: string) {
       const params = code.substring(paramsOpen, paramsClose + 1);
       const sessionVar = params.match(/^\(\{session:([\w$]+)/)?.[1];
       const isActiveVar = params.match(/[{,]isActive:([\w$]+)/)?.[1];
-      if (sessionVar && isActiveVar) return { button: at, bodyOpen, bodyClose, sessionVar, isActiveVar };
+      if (sessionVar && isActiveVar) return { fn, button: at, bodyOpen, bodyClose, sessionVar, isActiveVar };
       break; // the innermost component around the button isn't the row: try the next button
     }
   }
   return undefined;
+}
+
+/**
+ * The name the session row component is bound to (`Rw` in `var Rw=Mm(function({session:…`), for
+ * the update gate's render test; undefined when the row isn't found or isn't bound that way.
+ */
+export function sessionRowBinding(code: string): string | undefined {
+  const cssVar = code.match(/([\w$]+)=\{[^}]*sessionItem:"sessionItem_\w+"/)?.[1];
+  const row = cssVar ? findSessionRow(code, cssVar) : undefined;
+  if (!row) return undefined;
+  return code.substring(Math.max(0, row.fn - 80), row.fn).match(/(?<![\w$.])([\w$]+)=(?:[\w$.]+\()+$/)?.[1];
+}
+
+/** The props object of the panel's forced mount (`<mount>,{isOpen:!0,onClose:…}`), bracket-matched. */
+function mountPropsRange(code: string, mountEsc: string): { open: number; close: number } | undefined {
+  for (const m of code.matchAll(new RegExp(`(?<![\\w$.])${mountEsc},\\{isOpen:!0,onClose:`, "g"))) {
+    const open = m.index! + m[0].indexOf("{isOpen");
+    const close = findClose(code, open, 200_000);
+    if (close !== -1) return { open, close };
+  }
+  return undefined;
+}
+
+/**
+ * Whether the forced mount still builds the sessions list only while the dropdown is open
+ * (`localSessions:z?…:[]`, 2.1.309), looked up as the props object's own key. Undefined when
+ * there is no forced mount, so the verify line fails rather than passes.
+ */
+export function sessionsListGated(code: string, mountEsc: string): boolean | undefined {
+  const props = mountPropsRange(code, mountEsc);
+  if (!props) return undefined;
+  const at = topLevelKey(code, props.open, props.close, "localSessions:");
+  return at !== -1 && /^localSessions:[\w$]+\?/.test(code.substring(at, Math.min(props.close, at + 200)));
 }
 
 /**
@@ -584,16 +649,18 @@ const PANEL_WIDTH = "var(--cce-sessions-w,clamp(200px,20%,350px))";
 // The panel's divider: a VS Code side view's border.
 const PANEL_BORDER = "1px solid var(--vscode-sideBar-border,var(--vscode-panel-border,var(--app-menu-border)))";
 
-function patchWebviewCss(css: string, jsCode: string): { patched: string; count: number } {
+function patchWebviewCss(css: string, jsCode: string): { patched: string; count: number; missing: string[] } {
   let patched = css;
   let count = 0;
+  // The rules this stylesheet lacked: each one leaves the panel half a sidebar.
+  const missing: string[] = [];
 
   const cssModuleRe = /([\w$]+)=\{overlay:"(overlay_\w+)",dropdown:"(dropdown_\w+)"\}/;
   const cssModuleMatch = jsCode.match(cssModuleRe);
 
   if (!cssModuleMatch) {
     console.log("  Could not find dropdown CSS classes from JS");
-    return { patched, count };
+    return { patched, count, missing: ["dropdown CSS classes"] };
   }
 
   const overlayClass = cssModuleMatch[2];
@@ -631,6 +698,9 @@ function patchWebviewCss(css: string, jsCode: string): { patched: string; count:
     );
     count++;
     console.log(`  Restyled .${dropdownClass} as sidebar`);
+  } else {
+    missing.push("dropdown rule");
+    console.log(`  Could not find the .${dropdownClass} rule`);
   }
 
   // Hide overlay
@@ -643,6 +713,9 @@ function patchWebviewCss(css: string, jsCode: string): { patched: string; count:
     );
     count++;
     console.log(`  Hidden .${overlayClass}`);
+  } else {
+    missing.push("overlay rule");
+    console.log(`  Could not find the .${overlayClass} rule`);
   }
 
   // Find the main app layout classes from JS
@@ -677,12 +750,16 @@ function patchWebviewCss(css: string, jsCode: string): { patched: string; count:
       patched = patched.replace(contentMatch[0], newContent);
       count++;
       console.log(`  Made .${contentClass} fill remaining space`);
+    } else {
+      missing.push("chat content rule");
+      console.log(`  Could not find the .${contentClass} rule`);
     }
   } else {
+    missing.push("app layout classes");
     console.log("  Could not find main app CSS classes");
   }
 
-  return { patched, count };
+  return { patched, count, missing };
 }
 
 // ── Webview CSS patches: sessions panel look + resize handle ──
@@ -1306,26 +1383,42 @@ function patchExtensionJs(code: string): { patched: string; count: number } {
   return { patched, count };
 }
 
-/** The CSS patches for one stylesheet of the webview (`name` is its file name, for the log). */
-function patchStylesheet(name: string, original: string, wvJsOriginal: string, remote: boolean): { patched: string; count: number } {
+/**
+ * The CSS patches for one stylesheet of the webview (`name` is its file name, for the log), and
+ * the verify lines they answer to. The dot and chip rules need no anchor, so they always apply.
+ */
+function patchStylesheet(name: string, original: string, wvJsOriginal: string, remote: boolean): { patched: string; count: number; checks: [string, boolean][] } {
   let css = original;
   let count = 0;
-  const step = (title: string, patchFn: (css: string) => { patched: string; count: number }) => {
+  const checks: [string, boolean][] = [];
+  const step = <R extends { patched: string; count: number }>(title: string, patchFn: (css: string) => R, check?: [string, (result: R) => boolean]) => {
     console.log(`\n[webview/${name} — ${title}]`);
     const result = patchFn(css);
     css = result.patched;
     count += result.count;
+    if (check) checks.push([`${check[0]} (${name})`, check[1](result)]);
   };
-  step("sidebar", (c) => patchWebviewCss(c, wvJsOriginal));
-  if (name === "newLook.css") step("new look: sessions card → panel", (c) => patchNewLookPanelCss(c, wvJsOriginal));
-  step("panel look + resize handle", (c) => patchSessionsPanelCss(c, wvJsOriginal));
+  step("sidebar", (c) => patchWebviewCss(c, wvJsOriginal), ["panel styled as a sidebar", (r) => r.missing.length === 0]);
+  if (name === "newLook.css") step("new look: sessions card → panel", (c) => patchNewLookPanelCss(c, wvJsOriginal), ["new look card → panel", (r) => r.count > 0]);
+  step("panel look + resize handle", (c) => patchSessionsPanelCss(c, wvJsOriginal), ["panel look", (r) => r.count > 0]);
   step("status dots", patchStatusDotsCss);
   step("selection chip", patchSelectionCss);
-  if (remote) step("Connection tab", (c) => patchConnectionCss(c, wvJsOriginal));
-  return { patched: css, count };
+  if (remote) step("Connection tab", (c) => patchConnectionCss(c, wvJsOriginal), ["Connection tab style", (r) => r.count > 0]);
+  return { patched: css, count, checks };
 }
 
-function patchOne(extDir: string, label: string, revert: boolean, remote: boolean): boolean {
+/**
+ * What one editor's patch did: `ok` when anything was applied (or reverted), and every verify
+ * line with its result. `failed` names the lines that failed: features missing or broken until
+ * patch.ts is updated for this version. The update gate holds a version while any line fails.
+ */
+export interface PatchReport {
+  ok: boolean;
+  checks: [string, boolean][];
+  failed: string[];
+}
+
+export function patchOne(extDir: string, label: string, revert: boolean, remote: boolean): PatchReport {
   const extJs = join(extDir, "extension.js");
   const extJsBak = join(extDir, "extension.js.bak");
   const webviewJs = join(extDir, "webview", "index.js");
@@ -1356,9 +1449,9 @@ function patchOne(extDir: string, label: string, revert: boolean, remote: boolea
     if (removedBridge) console.log(`  Removed ${REMOTE_DIR}`);
     if (reverted === 0 && !removedBridge) {
       console.error("  No backup files found — skipping.");
-      return false;
+      return { ok: false, checks: [], failed: [] };
     }
-    return true;
+    return { ok: true, checks: [], failed: [] };
   }
 
   // Create backups from originals (only if backup doesn't exist yet)
@@ -1466,15 +1559,26 @@ function patchOne(extDir: string, label: string, revert: boolean, remote: boolea
     console.log("  Skipped: no resize handle in the panel (overlay element not found)");
   }
 
-  // Verify the sidebar actually got wired up. The CSS patches apply independently,
-  // so without this check a failed JS anchor looks like a partial success: the panel
-  // is styled as a sidebar but never rendered. Fail loudly instead.
-  console.log("\n[webview/index.js — verify]");
+  // 3. Patch the stylesheets: webview/index.css, and newLook.css where there is one. Before the
+  //    verify block: their checks are part of it.
+  const cssResults = stylesheets.map(([css, bak]) => ({
+    file: css,
+    ...patchStylesheet(basename(css), readFileSync(bak, "utf-8"), wvJsOriginal, remote),
+  }));
+
+  // Verify every step. The patches apply independently, so without this a failed anchor looks
+  // like a partial success: the panel is styled as a sidebar but never rendered. Each line needs
+  // positive evidence of its patch, so a moved anchor fails it instead of passing it (the update
+  // gate holds a version while any line fails).
+  console.log("\n[verify]");
   const checks: [string, boolean][] = [
+    // Only extension.js makes sessions run at max; the webview default sets what the picker shows.
+    ["CLI runs at effort max", /\.push\((?:[\w$]+\()?"--effort",this\.options\.effort\|\|"max"\)/.test(extPatched)],
+    ["effort picker defaults to max", /effortLevel=[\w$]+\("max"\)/.test(wvJsCode)],
     ["sessions-always-open guard removed", wvJsCode.includes("/*patched:sessions-always-open*/")],
     ["isOpen forced true", /[\w$]+,\{isOpen:!0,onClose:/.test(wvJsCode)],
     // A list built only while the dropdown is open renders an empty panel (2.1.309).
-    ["sessions list not gated on the dropdown", !/,\{isOpen:!0,onClose:[^]{0,600}?localSessions:[\w$]+\?/.test(wvJsCode)],
+    ["sessions list not gated on the dropdown", sidebarResult.listGated === false],
     // 2.1.333+: an open list makes permission prompts ignore keyboard answers. Every place
     // that marks it open must be the patched one (none before 2.1.333).
     ["keyboard answers not blocked by the panel", [...wvJsCode.matchAll(/\.historyOpen\.value=!0/g)]
@@ -1488,6 +1592,7 @@ function patchOne(extDir: string, label: string, revert: boolean, remote: boolea
     ["panel resize handle added", wvJsCode.includes("cce-patch: drag-to-resize the sessions panel") &&
       !/(?:&&|\?)[\w$.]+\("div",\{className:"cce-sash"/.test(wvJsCode)],
     ["drafts kept per session", draftResult.count > 0],
+    ...cssResults.flatMap((r) => r.checks),
   ];
   // A missing bridge is a missing file next to patch.ts, not a changed bundle: reported apart.
   const bridgeOk = bridgeFiles > 0 && existsSync(join(extDir, REMOTE_DIR, "bridge.js"));
@@ -1499,19 +1604,18 @@ function patchOne(extDir: string, label: string, revert: boolean, remote: boolea
       ["Connection runtime attached", connChecks.attach],
     );
   }
-  let failed = 0;
-  for (const [name, pass] of checks) {
-    console.log(`  ${pass ? "ok  " : "FAIL"} ${name}`);
-    if (!pass) failed++;
-  }
-  const shapeFailed = failed - (remote && !bridgeOk ? 1 : 0);
+  const failed = checks.filter(([, pass]) => !pass).map(([name]) => name);
+  for (const [name, pass] of checks) console.log(`  ${pass ? "ok  " : "FAIL"} ${name}`);
+  const shapeFailed = failed.length - (remote && !bridgeOk ? 1 : 0);
   if (shapeFailed > 0) {
     console.log(
       `\n  !! ${shapeFailed} check(s) failed — the extension bundle likely changed shape.\n` +
       `     Each FAIL above needs its patch function's anchors updated for this version\n` +
       `     (sidebar + resize handle: patchWebviewJs, dots: patchSessionStatusDots,\n` +
       `      selection: patchIncludeSelectionDefault / patchSelectionOptIn,\n` +
-      `      drafts: patchDraftPersistence / patchComposerDraft` +
+      `      drafts: patchDraftPersistence / patchComposerDraft,\n` +
+      `      effort: patchExtensionEffortMax / patchDefaultEffortMax,\n` +
+      `      stylesheets: patchWebviewCss / patchSessionsPanelCss / patchNewLookPanelCss` +
       (remote ? `,\n      phone remote: remote-bridge/install.ts).` : `).`)
     );
   }
@@ -1529,24 +1633,22 @@ function patchOne(extDir: string, label: string, revert: boolean, remote: boolea
     console.log("  No JS patches applied.");
   }
 
-  // 3. Patch the stylesheets: webview/index.css, and newLook.css where there is one
-  for (const [css, bak] of stylesheets) {
-    const result = patchStylesheet(basename(css), readFileSync(bak, "utf-8"), wvJsOriginal, remote);
-    if (result.count > 0) {
-      writeFileSync(css, result.patched, "utf-8");
-      totalPatches += result.count;
+  for (const { file, patched, count } of cssResults) {
+    if (count > 0) {
+      writeFileSync(file, patched, "utf-8");
+      totalPatches += count;
     } else {
-      console.log("  No CSS patches applied.");
+      console.log(`  No CSS patches applied to ${basename(file)}.`);
     }
   }
 
   if (totalPatches === 0) {
     console.log("\n  No patches were applied. The extension may have a different structure.");
-    return false;
+    return { ok: false, checks, failed };
   }
 
   console.log(`\n  ${totalPatches} patch(es) applied.`);
-  return true;
+  return { ok: true, checks, failed };
 }
 
 /**
@@ -1581,9 +1683,11 @@ async function patch(revert: boolean, commitButton: boolean, remote: boolean) {
   }
 
   let successCount = 0;
+  const failures: { label: string; failed: string[] }[] = [];
   for (const { label, dir } of editors) {
-    const ok = patchOne(dir, label, revert, remote);
-    if (ok) successCount++;
+    const report = patchOne(dir, label, revert, remote);
+    if (report.ok) successCount++;
+    if (report.failed.length > 0) failures.push({ label, failed: report.failed });
   }
 
   // Whatever happened to the editors above.
@@ -1603,8 +1707,17 @@ async function patch(revert: boolean, commitButton: boolean, remote: boolean) {
     process.exit(1);
   }
 
+  // Said again at the end, where it can't be missed: a FAIL in a long log went unnoticed for weeks.
+  if (failures.length > 0) {
+    console.log(`\n${"!".repeat(60)}`);
+    console.log("  FAILED checks: these features are missing or broken until patch.ts is updated");
+    for (const { label, failed } of failures) console.log(`  ${label}: ${failed.join(", ")}`);
+    console.log("!".repeat(60));
+    process.exitCode = 2;
+  }
+
   console.log(`\n${"=".repeat(60)}`);
-  console.log(`  Done: ${successCount}/${editors.length} editor(s) ${revert ? "reverted" : "patched"}.`);
+  console.log(`  Done: ${successCount}/${editors.length} editor(s) ${revert ? "reverted" : "patched"}${failures.length > 0 ? ", with FAILED checks (see above)" : ""}.`);
   if (commitButton) console.log(`  Commit message button: ${buttonOk ? (revert ? "removed" : "installed") : "see the errors above"}.`);
   console.log("=".repeat(60));
   console.log("\nRestart each editor (Cmd+Shift+P → 'Reload Window') to apply.");
