@@ -388,70 +388,45 @@ addEventListener("dblclick",function(e){
 }
 
 // ── Webview JS patches: session status dots ──
-function patchSessionStatusDots(code: string): { patched: string; count: number } {
-  let patched = code;
-  let count = 0;
+export function patchSessionStatusDots(code: string, log: (line: string) => void = console.log): { patched: string; count: number } {
+  // All or nothing: the status code goes in only together with the dot that shows it.
+  const unchanged = { patched: code, count: 0 };
 
   // Step 1: Find the session item CSS module variable
   // Pattern: VAR={...sessionItem:"sessionItem_XXXXX"...}
   const cssRe = /([\w$]+)=\{[^}]*sessionItem:"(sessionItem_\w+)"/;
-  const cssMatch = patched.match(cssRe);
+  const cssMatch = code.match(cssRe);
   if (!cssMatch) {
-    console.log("  Could not find session item CSS module");
-    return { patched, count };
+    log("  Could not find session item CSS module");
+    return unchanged;
   }
   const cssVar = cssMatch[1];
-  console.log(`  Session CSS module: ${cssVar}`);
+  log(`  Session CSS module: ${cssVar}`);
 
-  // Step 2: Find the session item render function.
-  // Unique: the only component function destructuring both `session` and `isActive`.
-  // Match the bare `function({session:...` so it works whether the function is
-  // wrapped in `forwardRef(...)` (classic) or a minified alias like `Jt(...)`
-  // (2.1.186+). Other props may sit between the two (2.1.280 inserted `id:Z`), so
-  // allow anything up to `isActive` that stays inside the parameter list (no `)`).
-  const itemUseIdx = patched.indexOf(`${cssVar}.sessionItem`);
-  if (itemUseIdx === -1) {
-    console.log(`  Could not find ${cssVar}.sessionItem usage`);
-    return { patched, count };
+  // Step 2: Find the session item render function: the innermost component around the row's
+  // button (the element with the `sessionItem` class) whose props destructure both `session` and
+  // `isActive`. Everything is bracket-matched, from the button outwards: the signature keeps
+  // growing (2.1.280 inserted `id:Z`, 2.1.341 `index`/`refs`/`actions`), the component may be
+  // wrapped in `forwardRef(...)`, `memo(...)` (2.1.341) or a minified alias, and the minified
+  // names (`J`, `X`) are reused by other `function({session:J,...` components in the bundle.
+  const row = findSessionRow(code, cssVar);
+  if (!row) {
+    log("  Could not find session item render function");
+    return unchanged;
   }
-
-  const searchStart = Math.max(0, itemUseIdx - 6000);
-  const searchBack = patched.substring(searchStart, itemUseIdx);
-  const funcRe = /function\(\{session:([\w$]+),[^)]*?\bisActive:([\w$]+)[,}]/g;
-  const funcMatches = [...searchBack.matchAll(funcRe)];
-  if (funcMatches.length === 0) {
-    console.log("  Could not find session item render function");
-    return { patched, count };
-  }
-  const fm = funcMatches[funcMatches.length - 1];
-  const sessionVar = fm[1];
-  const isActiveVar = fm[2];
-  // Use the match position itself: the minified names (`J`, `X`) are reused by
-  // other `function({session:J,...` components elsewhere in the bundle.
-  const funcSigIdx = searchStart + fm.index!;
-  console.log(`  Session item vars: session=${sessionVar}, isActive=${isActiveVar}`);
+  const { button: btnClassIdx, bodyOpen, bodyClose, sessionVar, isActiveVar } = row;
+  log(`  Session item vars: session=${sessionVar}, isActive=${isActiveVar}`);
 
   // Step 3: Inject status computation at the beginning of the function body,
   // right after the signals hook call (`W5();`) so the signal reads below are
-  // tracked and the row re-renders whenever a session's state changes.
-  // Bracket-match the parameter list rather than searching a fixed window: the
-  // signature keeps growing (~400 chars in 2.1.280).
-  const paramsOpen = funcSigIdx + "function".length;
-  let depth = 0;
-  let bodyStart = -1;
-  for (let i = paramsOpen; i < patched.length && i < paramsOpen + 5000; i++) {
-    if (patched[i] === "(") depth++;
-    else if (patched[i] === ")" && --depth === 0) {
-      if (patched[i + 1] === "{") bodyStart = i + 2;
-      break;
-    }
-  }
-  const hookMatch = bodyStart === -1 ? null : patched.substring(bodyStart, bodyStart + 40).match(/^[\w$]+\(\);/);
+  // tracked and the row re-renders whenever a session's state changes. (2.1.341 memo's the
+  // row: the signal reads still re-render it, as do new props such as `isActive`.)
+  const hookMatch = code.substring(bodyOpen + 1, bodyOpen + 41).match(/^[\w$]+\(\);/);
   if (!hookMatch) {
-    console.log("  Could not find function body opening");
-    return { patched, count };
+    log("  Could not find function body opening");
+    return unchanged;
   }
-  const insertIdx = bodyStart + hookMatch[0].length;
+  const insertIdx = bodyOpen + 1 + hookMatch[0].length;
 
   // Status per session row. Mirrors how the extension itself reports a session's
   // state to the host (pending permissionRequests → "waiting_input", busy or
@@ -498,68 +473,109 @@ function patchSessionStatusDots(code: string): { patched: string; count: number 
     `/*cce-status:begin*/window.__cceStatus=window.__cceStatus||${statusFn};/*cce-status:end*/` +
     `var __cceSt=window.__cceStatus(${sessionVar},${isActiveVar});`;
 
-  patched = patched.substring(0, insertIdx) + statusCode + patched.substring(insertIdx);
-  count++;
-  console.log(`  Injected status tracking code`);
-
-  // Step 4: Inject the dot element as the first child of the session item button.
-  // Two render forms are supported:
-  //   JSX runtime (2.1.186+):  E("button",{...,onMouseMove:a,children:[ <children> ]})
+  // Step 4: Find where the dot element goes: first among the session item button's children.
+  // The button's props object is bracket-matched (2.1.341 wrote its handlers inline, which put
+  // its `children:[` some 800 characters after the class), and only a key of that object
+  // counts, not one inside a prop's value. Two render forms are supported:
+  //   JSX runtime (2.1.186+):  E("button",{...,children:[ <children> ]})
   //                            → insert the dot as first element inside `children:[`
-  //   classic:                 X.default.createElement("button",{...,onMouseMove:a}, <children>)
+  //   classic:                 X.default.createElement("button",{...}, <children>)
   //                            → insert the dot right after the props object `},`
-  const btnClassAnchor = `className:\`\${${cssVar}.sessionItem}`;
-  const btnClassIdx = patched.indexOf(btnClassAnchor, funcSigIdx);
-  if (btnClassIdx === -1) {
-    console.log("  Could not find button className anchor");
-    return { patched, count };
+  const button = buttonProps(code, bodyOpen, btnClassIdx);
+  if (!button) {
+    log("  Could not find the session item button's props");
+    return unchanged;
   }
-
-  const afterBtnClass = patched.substring(btnClassIdx, btnClassIdx + 600);
-  const childrenRel = afterBtnClass.indexOf(",children:[");
-  const onMouseMatch = afterBtnClass.match(/onMouse(?:Enter|Move):[\w$]+\},/);
-
-  if (childrenRel !== -1 && (!onMouseMatch || childrenRel < (onMouseMatch.index ?? Infinity))) {
-    // JSX runtime form — insert as first element of the children array.
-    const childrenStart = btnClassIdx + childrenRel + ",children:[".length;
-    // Capture the single-element jsx helper (e.g. "b") from the next element.
-    const helperMatch = patched
-      .substring(childrenStart, childrenStart + 120)
-      .match(/([\w$]+)\("(?:span|div)"/);
-    if (!helperMatch) {
-      console.log("  Could not determine jsx helper for status dot");
-      return { patched, count };
+  const dotProps = `{className:"cce-status-dot","data-status":__cceSt}`;
+  let dotAt: number;
+  let dotElement: string;
+  let dotLog: string;
+  const children = topLevelKey(code, button.open, button.close, "children:[");
+  if (children !== -1) {
+    // JSX runtime form — insert as first element of the children array, with the single-element
+    // jsx helper (e.g. "b") the children use, else the button's own (jsx and jsxs are one function
+    // in React's production runtime).
+    dotAt = children + "children:[".length;
+    const childrenClose = findClose(code, dotAt - 1, button.close - dotAt + 2);
+    const jsxHelper =
+      code.substring(dotAt, childrenClose === -1 ? dotAt : childrenClose).match(/(?<![\w$.])([\w$]+)\("(?:span|div)",/)?.[1] ??
+      (/^[\w$]+$/.test(button.callee) ? button.callee : undefined);
+    if (!jsxHelper) {
+      log("  Could not determine jsx helper for status dot");
+      return unchanged;
     }
-    const jsxHelper = helperMatch[1];
-    const dotElement =
-      `${jsxHelper}("span",{className:"cce-status-dot","data-status":__cceSt}),`;
-    patched = patched.substring(0, childrenStart) + dotElement + patched.substring(childrenStart);
-    count++;
-    console.log(`  Injected status dot element (jsx form, helper: ${jsxHelper})`);
-  } else if (onMouseMatch && onMouseMatch.index !== undefined) {
+    dotElement = `${jsxHelper}("span",${dotProps}),`;
+    dotLog = `  Injected status dot element (jsx form, helper: ${jsxHelper})`;
+  } else if (button.callee.endsWith(".createElement") && code[button.close + 1] === ",") {
     // Classic createElement form — insert right after the props object.
-    // Anchor on btnClassIdx (recomputed after the status-code injection) — the
-    // button's `X.default.createElement("button",{ref:f,` sits just before it.
-    const reactMatch = patched
-      .substring(Math.max(0, btnClassIdx - 200), btnClassIdx)
-      .match(/([\w$]+)\.default\.createElement\("button"/);
-    if (!reactMatch) {
-      console.log("  Could not find React module variable");
-      return { patched, count };
-    }
-    const reactVar = reactMatch[1];
-    const childrenStart = btnClassIdx + onMouseMatch.index + onMouseMatch[0].length;
-    const dotElement =
-      `${reactVar}.default.createElement("span",` +
-      `{className:"cce-status-dot","data-status":__cceSt}),`;
-    patched = patched.substring(0, childrenStart) + dotElement + patched.substring(childrenStart);
-    count++;
-    console.log(`  Injected status dot element (createElement form, React: ${reactVar})`);
+    dotAt = button.close + 2;
+    dotElement = `${button.callee}("span",${dotProps}),`;
+    dotLog = `  Injected status dot element (createElement form, React: ${button.callee})`;
   } else {
-    console.log("  Could not find children insertion point for status dot");
+    log("  Could not find children insertion point for status dot");
+    return unchanged;
+  }
+  if (dotAt > bodyClose) {
+    log("  Could not find children insertion point for status dot");
+    return unchanged;
   }
 
-  return { patched, count };
+  log(`  Injected status tracking code`);
+  log(dotLog);
+  const patched =
+    code.substring(0, insertIdx) + statusCode + code.substring(insertIdx, dotAt) + dotElement + code.substring(dotAt);
+  return { patched, count: 2 };
+}
+
+/**
+ * The sessions list's row component around the button with the `sessionItem` class: the innermost
+ * `function({session:…,isActive:…}…){…}` whose body holds it. `button` is the index of the
+ * button's `className:` key, `bodyOpen`/`bodyClose` those of the body's braces.
+ */
+function findSessionRow(code: string, cssVar: string) {
+  const anchor = `className:\`\${${cssVar}.sessionItem}`;
+  // Components are a few KB; the row's signature sat 1.3 KB before its button in 2.1.341.
+  const reach = 100_000;
+  for (let at = code.indexOf(anchor); at !== -1; at = code.indexOf(anchor, at + 1)) {
+    for (let fn = code.lastIndexOf("function({session:", at); fn !== -1 && at - fn < reach; fn = code.lastIndexOf("function({session:", fn - 1)) {
+      const paramsOpen = fn + "function".length;
+      const paramsClose = findClose(code, paramsOpen, 5000);
+      if (paramsClose === -1 || code[paramsClose + 1] !== "{") continue;
+      const bodyOpen = paramsClose + 1;
+      const bodyClose = findClose(code, bodyOpen, reach + 50_000);
+      if (bodyClose === -1 || bodyClose < at) continue; // a component before the row, not around it
+      const params = code.substring(paramsOpen, paramsClose + 1);
+      const sessionVar = params.match(/^\(\{session:([\w$]+)/)?.[1];
+      const isActiveVar = params.match(/[{,]isActive:([\w$]+)/)?.[1];
+      if (sessionVar && isActiveVar) return { button: at, bodyOpen, bodyClose, sessionVar, isActiveVar };
+      break; // the innermost component around the button isn't the row: try the next button
+    }
+  }
+  return undefined;
+}
+
+/**
+ * The props object of the `…("button",{…})` call whose own key is the `className:` at `classAt`
+ * (searched after `from`): its braces and the callee (`E`, or `X.default.createElement`).
+ */
+function buttonProps(code: string, from: number, classAt: number) {
+  const callRe = /([\w$]+(?:\.[\w$]+)*)\("button",\{/g;
+  callRe.lastIndex = from;
+  let call: RegExpExecArray | undefined;
+  for (let m = callRe.exec(code); m && m.index < classAt; m = callRe.exec(code)) call = m;
+  if (!call) return undefined;
+  const open = call.index + call[0].length - 1;
+  const close = findClose(code, open, 200_000);
+  if (close < classAt || scanToClose(code, classAt, close - classAt + 1) !== close) return undefined;
+  return { open, close, callee: call[1] };
+}
+
+/** The index of `key` (such as `children:[`) where it starts a key of the object `open`…`close` itself; -1 if none does. */
+function topLevelKey(code: string, open: number, close: number, key: string): number {
+  for (let at = code.indexOf(key, open + 1); at !== -1 && at < close; at = code.indexOf(key, at + 1)) {
+    if ((code[at - 1] === "," || code[at - 1] === "{") && scanToClose(code, at, close - at + 1) === close) return at;
+  }
+  return -1;
 }
 
 // ── Webview CSS patches: sessions sidebar layout ──
@@ -1602,9 +1618,14 @@ async function patch(revert: boolean, commitButton: boolean, remote: boolean) {
   if (!revert) console.log("To revert: bun run patch.ts --revert");
 }
 
-const revert = process.argv.includes("--revert");
-// No top-level await: `npx tsx patch.ts` may run this file as CommonJS.
-patch(revert, !process.argv.includes("--no-commit-button"), !process.argv.includes("--no-remote")).catch((error) => {
-  console.error(error);
-  process.exit(1);
-});
+// Only as the program (`bun run patch.ts`, `npx tsx patch.ts`): the tests import the patch functions.
+// Bun and Node 24 say so in `import.meta.main`; elsewhere (tsx's CommonJS) the command line does.
+const isProgram = (import.meta as { main?: boolean }).main ?? /(?:^|[\\/])patch\.ts$/.test(process.argv[1] ?? "");
+if (isProgram) {
+  const revert = process.argv.includes("--revert");
+  // No top-level await: `npx tsx patch.ts` may run this file as CommonJS.
+  patch(revert, !process.argv.includes("--no-commit-button"), !process.argv.includes("--no-remote")).catch((error) => {
+    console.error(error);
+    process.exit(1);
+  });
+}
