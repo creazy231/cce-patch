@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
-import { patchOne, sessionRowBinding, sessionsListGated } from "../patch.ts";
+import { patchOne, sessionRowNames, sessionsListGated } from "../patch.ts";
 import { ROWS } from "./fixtures/rows.ts";
 
 describe("sessionsListGated (the mount's own props, bracket-matched)", () => {
@@ -33,15 +33,15 @@ describe("sessionsListGated (the mount's own props, bracket-matched)", () => {
   });
 });
 
-describe("sessionRowBinding", () => {
+describe("sessionRowNames", () => {
   for (const [version, code] of Object.entries(ROWS)) {
-    test(`names the row component (${version})`, () => {
-      expect(sessionRowBinding(code)).toBe("Rw");
+    test(`names the row component and its button's call (${version})`, () => {
+      expect(sessionRowNames(code)).toEqual({ binding: "Rw", jsx: "J$" });
     });
   }
 
   test("undefined without a session row", () => {
-    expect(sessionRowBinding("var a=1;")).toBeUndefined();
+    expect(sessionRowNames("var a=1;")).toBeUndefined();
   });
 });
 

@@ -1,0 +1,26 @@
+{
+  "results": [
+    {
+      "extensions": [
+        {
+          "publisher": { "publisherName": "anthropic" },
+          "extensionName": "claude-code",
+          "versions": [
+            { "version": "2.1.343", "targetPlatform": "darwin-arm64", "flags": "validated", "lastUpdated": "2026-12-12T20:00:00.000Z",
+              "properties": [{ "key": "Microsoft.VisualStudio.Code.Engine", "value": "^1.200.0" }] },
+            { "version": "2.1.342", "targetPlatform": "darwin-arm64", "flags": "validated", "lastUpdated": "2026-12-11T20:00:00.000Z",
+              "properties": [{ "key": "Microsoft.VisualStudio.Code.Engine", "value": "^1.94.0" }, { "key": "Microsoft.VisualStudio.Code.PreRelease", "value": "true" }] },
+            { "version": "2.1.341", "targetPlatform": "linux-x64", "flags": "validated", "lastUpdated": "2026-12-09T20:32:01.413Z",
+              "properties": [{ "key": "Microsoft.VisualStudio.Code.Engine", "value": "^1.94.0" }] },
+            { "version": "2.1.340", "targetPlatform": "darwin-arm64", "flags": "validated", "lastUpdated": "2026-12-08T22:20:00.000Z",
+              "properties": [{ "key": "Microsoft.VisualStudio.Code.Engine", "value": "^1.94.0" }] },
+            { "version": "2.1.341", "targetPlatform": "darwin-arm64", "flags": "validated", "lastUpdated": "2026-12-09T20:28:00.000Z",
+              "properties": [{ "key": "Microsoft.VisualStudio.Code.Engine", "value": "^1.94.0" }] },
+            { "version": "2.1.341", "targetPlatform": "darwin-x64", "flags": "validated", "lastUpdated": "2026-12-09T20:29:00.000Z",
+              "properties": [{ "key": "Microsoft.VisualStudio.Code.Engine", "value": "^1.94.0" }] }
+          ]
+        }
+      ]
+    }
+  ]
+}

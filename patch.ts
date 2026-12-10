@@ -587,14 +587,17 @@ function findSessionRow(code: string, cssVar: string) {
 }
 
 /**
- * The name the session row component is bound to (`Rw` in `var Rw=Mm(function({session:…`), for
- * the update gate's render test; undefined when the row isn't found or isn't bound that way.
+ * The name the session row component is bound to (`Rw` in `var Rw=Mm(function({session:…`) and
+ * the call that makes its button (`E` in `E("button",{…})`, or `X.createElement`), for the update
+ * gate's render test. Undefined when the row isn't found or isn't bound that way.
  */
-export function sessionRowBinding(code: string): string | undefined {
+export function sessionRowNames(code: string): { binding: string; jsx: string } | undefined {
   const cssVar = code.match(/([\w$]+)=\{[^}]*sessionItem:"sessionItem_\w+"/)?.[1];
   const row = cssVar ? findSessionRow(code, cssVar) : undefined;
   if (!row) return undefined;
-  return code.substring(Math.max(0, row.fn - 80), row.fn).match(/(?<![\w$.])([\w$]+)=(?:[\w$.]+\()+$/)?.[1];
+  const binding = code.substring(Math.max(0, row.fn - 80), row.fn).match(/(?<![\w$.])([\w$]+)=(?:[\w$.]+\()+$/)?.[1];
+  const jsx = buttonProps(code, row.bodyOpen, row.button)?.callee;
+  return binding && jsx ? { binding, jsx } : undefined;
 }
 
 /** The props object of the panel's forced mount (`<mount>,{isOpen:!0,onClose:…}`), bracket-matched. */

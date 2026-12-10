@@ -1,0 +1,120 @@
+/**
+ * The editors the gate looks after: VS Code Insiders and VS Code, the two that install Claude Code
+ * from the Visual Studio Marketplace. (Cursor and VSCodium use Open VSX; `patch.ts` patches them.)
+ */
+import { spawnSync } from "child_process";
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "fs";
+import { homedir } from "os";
+import { basename, join } from "path";
+import { activeExtensionDir } from "../../patch.ts";
+import { isComplete, isPatched } from "./check.ts";
+
+export interface GatedEditor {
+  key: string;
+  label: string;
+  extDir: string;
+  /** The editor's command-line tool (`…/Contents/Resources/app/bin/code`). */
+  cli?: string;
+  /** Put before the CLI's own arguments (an isolated `--extensions-dir`, in tests). */
+  cliArgs: string[];
+  /** The editor's version, for the extension's engine range. */
+  appVersion?: string;
+}
+
+export interface Installed {
+  dir: string;
+  version: string;
+  /** Installed from a VSIX with the CLI: VS Code doesn't update it by itself. */
+  pinned: boolean;
+  patched: boolean;
+  /** Patched with the phone remote (`cce-remote/`). */
+  remote: boolean;
+}
+
+const GATED = [
+  { key: "insiders", label: "VS Code Insiders", dataDir: ".vscode-insiders", app: "Visual Studio Code - Insiders.app" },
+  { key: "code", label: "VS Code", dataDir: ".vscode", app: "Visual Studio Code.app" },
+];
+
+export function gatedEditors(home = homedir(), appDirs = ["/Applications", join(homedir(), "Applications")]): GatedEditor[] {
+  const editors: GatedEditor[] = [];
+  for (const g of GATED) {
+    const app = appDirs.map((d) => join(d, g.app)).find((p) => existsSync(p));
+    const cli = app && join(app, "Contents", "Resources", "app", "bin", "code");
+    if (!cli || !existsSync(cli)) continue;
+    let appVersion: string | undefined;
+    try {
+      appVersion = JSON.parse(readFileSync(join(app, "Contents", "Resources", "app", "product.json"), "utf8")).version;
+    } catch {}
+    editors.push({ key: g.key, label: g.label, extDir: join(home, g.dataDir, "extensions"), cli, cliArgs: [], appVersion });
+  }
+  return editors;
+}
+
+function readJson(file: string): unknown {
+  try {
+    return JSON.parse(readFileSync(file, "utf8"));
+  } catch {
+    return undefined;
+  }
+}
+
+export function installed(e: GatedEditor): Installed | undefined {
+  const dir = activeExtensionDir(e.extDir);
+  if (!dir) return undefined;
+  const pkg = readJson(join(dir, "package.json")) as { version?: string } | undefined;
+  const version = pkg?.version ?? basename(dir).match(/(\d+\.\d+\.\d+)/)?.[1] ?? "0.0.0";
+  const listed = readJson(join(e.extDir, "extensions.json"));
+  const entry = Array.isArray(listed)
+    ? listed.find((x) => (x?.relativeLocation ?? basename(String(x?.location?.path ?? ""))) === basename(dir))
+    : undefined;
+  return { dir, version, pinned: entry?.metadata?.pinned === true, patched: isPatched(dir), remote: existsSync(join(dir, "cce-remote")) };
+}
+
+export type Runner = (cmd: string, args: string[], opts: { env: NodeJS.ProcessEnv; timeout: number }) => { status: number | null; stdout: string; stderr: string; error?: Error };
+
+const spawnRunner: Runner = (cmd, args, opts) => {
+  const r = spawnSync(cmd, args, { encoding: "utf8", env: opts.env, timeout: opts.timeout });
+  return { status: r.status, stdout: r.stdout ?? "", stderr: r.stderr ?? "", error: r.error };
+};
+
+/**
+ * Installs a VSIX with the editor's CLI, which marks it pinned. The environment is a clean one: run
+ * from a VS Code terminal, `VSCODE_IPC_HOOK_CLI` would hand the install to that window, and
+ * `ELECTRON_RUN_AS_NODE` would turn the CLI into plain Node.
+ */
+export function installVsix(e: GatedEditor, vsix: string, run: Runner = spawnRunner): void {
+  if (!e.cli) throw new Error(`${e.label}: no command-line tool`);
+  const env = { HOME: process.env.HOME ?? homedir(), USER: process.env.USER ?? "", LANG: process.env.LANG ?? "en_US.UTF-8", PATH: "/usr/bin:/bin:/usr/sbin:/sbin" };
+  const r = run(e.cli, [...e.cliArgs, "--install-extension", vsix, "--force"], { env, timeout: 10 * 60_000 });
+  if (r.status !== 0) {
+    const said = `${r.stdout}${r.stderr}`.trim().split("\n").filter((l) => !/DeprecationWarning|--trace-deprecation/.test(l)).slice(-3).join(" ");
+    throw new Error(`installing ${basename(vsix)} into ${e.label} failed: ${said || r.error?.message || `exit code ${r.status}`}`);
+  }
+}
+
+/**
+ * Lists the other Claude Code folders in `.obsolete`, as VS Code does after its own updates: it
+ * deletes them at its next start, when no window runs them anymore. The CLI leaves them behind.
+ */
+export function markObsolete(extDir: string, keepDir: string): void {
+  const file = join(extDir, ".obsolete");
+  const raw = readJson(file);
+  const obsolete: Record<string, unknown> = raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
+  let changed = false;
+  for (const folder of readdirSync(extDir)) {
+    if (!folder.startsWith("anthropic.claude-code-") || folder === basename(keepDir) || obsolete[folder]) continue;
+    obsolete[folder] = true;
+    changed = true;
+  }
+  if (changed) writeFileSync(file, JSON.stringify(obsolete));
+}
+
+/** Waits (2 s steps, up to `timeoutMs`) until the folder has what the patch needs. */
+export async function waitComplete(dir: string, timeoutMs = 60_000, sleep: (ms: number) => Promise<unknown> = Bun.sleep): Promise<boolean> {
+  for (let waited = 0; ; waited += 2000) {
+    if (isComplete(dir)) return true;
+    if (waited >= timeoutMs) return false;
+    await sleep(2000);
+  }
+}
