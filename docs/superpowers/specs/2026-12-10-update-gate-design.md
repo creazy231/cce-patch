@@ -56,12 +56,12 @@ Installing *another* version from a VSIX is harmless to open windows:
 
 So "which folder is installed" must come from `extensions.json`, not from the highest version number. `patch.ts` changes accordingly (below).
 
-**Whose pin it is** (added after the review). VS Code writes `pinned: installGivenVersion ? true : options.pinned ?? existing.pinned` for every install (read in Insiders 1.151's shared process). So its Update button carries a pin over to the version it installs on a gallery copy, and drops it (`pinned: false`) on a VSIX copy. The gate records the folder it pinned (`pinnedDir`) and tells three cases apart:
+**Whose pin it is** (added after the review). VS Code writes `pinned: installGivenVersion ? true : options.pinned ?? existing.pinned` for every install (read in Insiders 1.150's shared process and workbench, and seen in the isolated E2E: a gallery install over a pinned copy came in pinned). So its Update button carries a pin over to the version it installs on a gallery copy, and drops it (`pinned: false`) on a VSIX copy. The gate records the folder it pinned (`pinnedDir`) and tells three cases apart:
 - no pin: the gate pins it;
-- the gate's pin, or a pin on a version newer than the last good one: the gate's (an update from outside, checked like one);
-- any other pin, or any pin before there is a good version: someone else's choice (Install Specific Version…). That version is kept patched and never updated or rolled back.
+- the gate's pin, or a pin on the last good version or a newer one: the gate's. That's an update from outside (checked like one), or a VSIX the gate installed in a run that stopped before it wrote its state;
+- a pin on an older version, or any pin before there is a good version: someone else's choice (Install Specific Version…). That version is kept patched and never updated or rolled back, and it doesn't become the good version.
 
-`uninstall-agent` and `patch.ts --revert` take off the gate's pin if it's still on the installed folder, so VS Code updates Claude Code by itself again; someone else's pin stays.
+The state is written before a pin is set, after an install and after each editor, so a run that stops part-way still knows its pin. `uninstall-agent` and `patch.ts --revert` take off the pin the gate calls its own, so VS Code updates Claude Code by itself again; someone else's pin stays.
 
 ### One run of the gate
 
@@ -77,7 +77,9 @@ So "which folder is installed" must come from `extensions.json`, not from the hi
    2. **Keep it patched with the current patcher.** If this version and fingerprint haven't been checked yet, check its original files in a sandbox.
       - Pass: if the installed files differ from the sandbox's output, patch the folder and confirm it is byte-identical to the sandbox. Notify "jetzt gepatcht" (it was unpatched) or "Patch aktualisiert".
       - Fail on an unpatched folder (a version from outside the gate): go back to the last good version and notify. While its folder is still on disk (VS Code deletes obsolete folders only at its next start), that happens in place: the folder is checked with the current patcher, its saved `extensions.json` entry goes back in, pinned, and it comes off `.obsolete`. Otherwise its VSIX is downloaded and installed. Without a good version to go back to, or when it fails too, patch anyway and notify which checks failed. A patcher that throws on the version is said as such.
-      - Fail on a folder that is already patched: leave its patch alone. Notify once that the current patcher fails on it.
+      - Fail on the good version itself (a new patcher fails on it): leave its patch alone, there's nothing to go back to. Notify once that the current patcher fails on it. A version from outside goes back even when someone patched it by hand: the released patcher is what counts.
+      - VS Code changing Claude Code during the run: leave the editor to the next run.
+      - The installed folder always comes off `.obsolete`.
    3. **Pin** whatever stays installed, in place. A version the gate installed from a VSIX is pinned already.
    4. **Upgrade.** Ask the Marketplace for the newest stable version for this platform whose engine range fits the editor's version. If it is newer than the installed one, and not already held with the same fingerprint:
       - Download its VSIX to `~/.cce-patch/vsix/` and validate it (zip, `extension/package.json` names `anthropic.claude-code` and the version).
@@ -98,7 +100,7 @@ The check runs in a sandbox under `~/.cce-patch/`, holding only the files the pa
 `patchOne` patches it with the same feature set as the installed copy: the phone remote is on when the installed folder has `cce-remote/`, and on by default. It fails when:
 - any verify line fails;
 - `Bun.Transpiler.scan` can't parse the patched `extension.js` or `webview/index.js`;
-- the smoke test finds a difference that the original doesn't have, in two runs (a failure in one run only is a warning).
+- the smoke test finds a difference that the original doesn't have, in two runs (a failure in one run only is a warning). When the second run can't run at all, the first run's failures hold the version, but the check isn't kept: the next run checks again.
 
 A patcher that throws fails the check too, with its error.
 

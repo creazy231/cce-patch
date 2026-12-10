@@ -344,3 +344,12 @@ What the review of `ea7cebd..bdb95e3` changed, and the design doc now says:
 - A lock older than 2 h is taken over, a run ends after 45 minutes, and a day of failing runs is said once.
 - The check fails on a patcher that throws. A smoke failure counts only when a second run repeats it, each DevTools command has 30 s, and the panel part runs where the original renders the app layout's body.
 - `activeExtensionDir` never takes an obsolete folder, and says "not installed" for an `extensions.json` without Claude Code. Patched files are written by rename. The stylesheet verify lines fail on a missing class from 2.1.340 on.
+
+A second review (of 4b66416) led to these changes:
+- The state is written before a pin and after an install, and a pin on the good version also counts as the gate's. Before, a run stopped after a VSIX rollback could take its own pin for someone else's and stop updating.
+- A version someone else pinned no longer becomes the good one.
+- Every top-level condition in `localSessions` is a gate. Before, `z?…:EMPTY` passed.
+- The installed folder is kept off `.obsolete`.
+- A change by VS Code during the run leaves the editor to the next run.
+- An unconfirmed smoke failure is checked again next run.
+- The upgrade uses a cached check.
