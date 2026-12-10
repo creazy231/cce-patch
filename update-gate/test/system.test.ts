@@ -46,6 +46,14 @@ describe("patcherStatus", () => {
     expect(patcherStatus(repo).clean).toBe(true);
   });
 
+  test("a git that fails makes the gate wait, with what git said: it can't tell committed from edited", () => {
+    const status = patcherStatus(repo, "/usr/bin/false");
+    expect(status.clean).toBe(false);
+    expect(status.dirty).toEqual([]);
+    expect(status.error).toMatch(/^git status failed/);
+    expect(patcherStatus(repo, "/nonexistent/git").error).toMatch(/^git status failed: .*ENOENT/);
+  });
+
   test("outside git: clean, fingerprint from the files' contents", () => {
     rmSync(join(repo, ".git"), { recursive: true, force: true });
     const a = patcherStatus(repo);

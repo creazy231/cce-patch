@@ -3,7 +3,7 @@
  * from the Visual Studio Marketplace. (Cursor and VSCodium use Open VSX; `patch.ts` patches them.)
  */
 import { spawnSync } from "child_process";
-import { existsSync, readdirSync, readFileSync, writeFileSync } from "fs";
+import { existsSync, readdirSync, readFileSync, renameSync, writeFileSync } from "fs";
 import { homedir } from "os";
 import { basename, join } from "path";
 import { activeExtensionDir } from "../../patch.ts";
@@ -64,11 +64,32 @@ export function installed(e: GatedEditor): Installed | undefined {
   if (!dir) return undefined;
   const pkg = readJson(join(dir, "package.json")) as { version?: string } | undefined;
   const version = pkg?.version ?? basename(dir).match(/(\d+\.\d+\.\d+)/)?.[1] ?? "0.0.0";
-  const listed = readJson(join(e.extDir, "extensions.json"));
-  const entry = Array.isArray(listed)
-    ? listed.find((x) => (x?.relativeLocation ?? basename(String(x?.location?.path ?? ""))) === basename(dir))
-    : undefined;
+  const entry = entryOf(readJson(join(e.extDir, "extensions.json")), dir);
   return { dir, version, pinned: entry?.metadata?.pinned === true, patched: isPatched(dir), remote: existsSync(join(dir, "cce-remote")) };
+}
+
+/** The folder's own entry in `extensions.json`, where VS Code keeps an extension's metadata. */
+function entryOf(listed: unknown, dir: string): any {
+  return Array.isArray(listed) ? listed.find((x) => (x?.relativeLocation ?? basename(String(x?.location?.path ?? ""))) === basename(dir)) : undefined;
+}
+
+/**
+ * Pins the installed copy where it is: `metadata.pinned` on its entry in `extensions.json`, the
+ * flag VS Code sets itself for "Install Specific Version…" and for a VSIX, and then doesn't
+ * update past. The folder isn't touched: open windows run Claude Code from it. (Reinstalling the
+ * same version from its VSIX pins too, but the CLI deletes the folder it replaces.) The file gets
+ * its new content by a rename, as a whole. True when it was changed.
+ */
+export function pinInstalled(e: GatedEditor, dir: string): boolean {
+  const file = join(e.extDir, "extensions.json");
+  const listed = readJson(file);
+  const entry = entryOf(listed, dir);
+  if (!entry || entry.metadata?.pinned === true) return false;
+  entry.metadata = { ...(entry.metadata ?? {}), pinned: true };
+  const tmp = `${file}.${process.pid}.tmp`;
+  writeFileSync(tmp, JSON.stringify(listed));
+  renameSync(tmp, file);
+  return true;
 }
 
 export type Runner = (cmd: string, args: string[], opts: { env: NodeJS.ProcessEnv; timeout: number }) => { status: number | null; stdout: string; stderr: string; error?: Error };

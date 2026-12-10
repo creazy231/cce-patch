@@ -34,15 +34,29 @@ function contentHash(repo: string): string {
   return hash.digest("hex");
 }
 
+export interface PatcherStatus {
+  clean: boolean;
+  /** The patcher files that aren't committed. */
+  dirty: string[];
+  /** The last commit that touched the patcher, or a hash of its files outside git. */
+  fingerprint: string;
+  /** Why it couldn't be told (git failed); not clean then. */
+  error?: string;
+}
+
 /**
- * Whether the patcher's files are committed (`dirty` lists those that aren't), and its
- * fingerprint: the last commit that touched them. The gate patches nothing with a half-edited
- * patcher. Outside a git checkout it counts as clean, fingerprinted by the files' contents.
+ * Whether the patcher's files are committed, and its fingerprint. The gate patches nothing with a
+ * half-edited patcher, so a git that fails (say, an Xcode license not yet accepted) keeps it
+ * waiting too. Outside a git checkout it counts as clean, fingerprinted by the files' contents.
  */
-export function patcherStatus(repo: string): { clean: boolean; dirty: string[]; fingerprint: string } {
-  const git = (...args: string[]) => spawnSync(GIT, ["-C", repo, ...args], { encoding: "utf8" });
-  const status = existsSync(join(repo, ".git")) ? git("status", "--porcelain", "--untracked-files=all", "--", ...PATHSPECS) : undefined;
-  if (!status || status.status !== 0) return { clean: true, dirty: [], fingerprint: contentHash(repo) };
+export function patcherStatus(repo: string, gitBin = GIT): PatcherStatus {
+  if (!existsSync(join(repo, ".git"))) return { clean: true, dirty: [], fingerprint: contentHash(repo) };
+  const git = (...args: string[]) => spawnSync(gitBin, ["-C", repo, ...args], { encoding: "utf8", timeout: 60_000 });
+  const status = git("status", "--porcelain", "--untracked-files=all", "--", ...PATHSPECS);
+  if (status.status !== 0 || status.error) {
+    const said = `${status.stderr ?? ""}${status.stdout ?? ""}`.trim().split("\n")[0] || status.error?.message || `exit code ${status.status}`;
+    return { clean: false, dirty: [], fingerprint: "", error: `git status failed: ${said}` };
+  }
   const dirty = status.stdout.split("\n").filter(Boolean).map((line) => line.slice(3).replace(/^.* -> /, ""));
   const last = git("log", "-1", "--format=%H", "--", ...PATHSPECS).stdout?.trim();
   return { clean: dirty.length === 0, dirty, fingerprint: last || contentHash(repo) };

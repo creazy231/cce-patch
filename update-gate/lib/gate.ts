@@ -26,6 +26,8 @@ export interface GateDeps {
   check(src: Source, remote: boolean): Promise<CheckResult>;
   /** Installs the VSIX with the editor's CLI, which pins it. */
   install(e: GatedEditor, vsix: string): void;
+  /** Pins the installed copy in place (its folder untouched); true when it changed something. */
+  pin(e: GatedEditor, dir: string): boolean;
   apply(dir: string, remote: boolean): PatchReport;
   hashes(dir: string): Record<string, string>;
   markObsolete(extDir: string, keepDir: string): void;
@@ -198,8 +200,15 @@ class Pass {
     const remote = inst.patched ? inst.remote : (st.remote ?? true);
     st.remote = remote;
     const kept = await this.keepPatched(e, st, inst, remote);
+    // Whatever stays installed is pinned: from now on only the gate updates Claude Code.
+    const now = this.deps.installed(e);
+    let pinned = "";
+    if (now && !now.pinned && this.deps.pin(e, now.dir)) {
+      this.deps.log(`${e.label}: pinned Claude Code ${now.version}`);
+      pinned = `${now.version} pinned`;
+    }
     const upgraded = await this.upgrade(e, st, remote);
-    return [kept, upgraded].filter(Boolean).join("; ");
+    return [kept, pinned, upgraded].filter(Boolean).join("; ");
   }
 }
 
@@ -224,38 +233,20 @@ export async function runGate(deps: GateDeps, state: GateState): Promise<string>
 const PAUSE_NOTICE_AFTER = 24 * 3600_000;
 
 /**
- * The patcher has uncommitted changes, so the gate does nothing: it never patches with a
- * half-edited patcher. While someone works on it that's right; left for a day, new versions
- * would wait unseen, so it is said once.
+ * The patcher has uncommitted changes (or git can't tell), so the gate does nothing: it never
+ * patches with a half-edited patcher. While someone works on it that's right; left for a day,
+ * new versions would wait unseen, so it is said once.
  */
-export function pauseForEdits(state: GateState, dirty: string[], now: Date, notify: (subtitle: string, message: string) => void): void {
+export function pauseForEdits(state: GateState, patcher: { dirty: string[]; error?: string }, now: Date, notify: (subtitle: string, message: string) => void): void {
   state.pausedSince ??= now.toISOString();
   const key = `paused:${state.pausedSince}`;
   if (now.getTime() - Date.parse(state.pausedSince) < PAUSE_NOTICE_AFTER || state.notified[key]) return;
-  const files = `${dirty.slice(0, 3).join(", ")}${dirty.length > 3 ? " …" : ""}`;
-  notify("Update-Schleuse pausiert", `Der Patcher hat nicht committete Änderungen (${files}). Neue Claude-Code-Versionen warten, bis sie committet sind.`);
-  state.notified[key] = now.toISOString();
-}
-
-/**
- * Pins the installed version: reinstalls it from its own Marketplace VSIX with the editor's CLI
- * (which marks it pinned, so VS Code stops updating it) and patches it again.
- */
-export async function pinEditor(deps: GateDeps, state: GateState, e: GatedEditor): Promise<string> {
-  const pass = new Pass(deps, state);
-  const st = (state.editors[e.label] ??= {});
-  const inst = deps.installed(e);
-  if (!inst) return `${e.label}: Claude Code not installed`;
-  if (inst.pinned) return `${e.label}: Claude Code ${inst.version} already pinned`;
-  const remote = inst.patched ? inst.remote : (st.remote ?? true);
-  st.remote = remote;
-  const vsix = await deps.download(inst.version);
-  const rec = await pass.check(st, { vsix }, remote);
-  const done = pass.installAndPatch(e, vsix, inst.version, remote, rec.outputs);
-  if (rec.ok && done.ok) st.good = { version: inst.version };
-  return (
-    `${e.label}: Claude Code ${inst.version} pinned` +
-    (rec.ok ? "" : ` (the patch fails on it: ${featureNames(rec.failed)})`) +
-    (rec.ok && !done.ok ? ", but its patched files differ from the check" : "")
+  const files = `${patcher.dirty.slice(0, 3).join(", ")}${patcher.dirty.length > 3 ? " …" : ""}`;
+  notify(
+    "Update-Schleuse pausiert",
+    patcher.error
+      ? `Der Patcher lässt sich nicht prüfen (${patcher.error}). Neue Claude-Code-Versionen warten, bis das behoben ist.`
+      : `Der Patcher hat nicht committete Änderungen (${files}). Neue Claude-Code-Versionen warten, bis sie committet sind.`,
   );
+  state.notified[key] = now.toISOString();
 }

@@ -30,7 +30,7 @@ The user asked how to stop updates from breaking the patch and picked **A, an up
 
 ## Approaches considered
 
-- **A, update gate (picked by the user).** Pin Claude Code by installing it from a VSIX, then check and install new versions in the background. Trade-off: up to a few days behind on releases that break the patch.
+- **A, update gate (picked by the user).** Pin Claude Code, then check and install new versions in the background. Trade-off: up to a few days behind on releases that break the patch.
 - **B, re-patch at once plus sturdier anchors.** Always the newest version, but a broken release reaches the user, just noticed sooner.
 - **C, re-patch at once only.** Makes failures visible, doesn't make them rarer.
 
@@ -40,26 +40,39 @@ The gate includes B's re-patching as its safety net, and the sturdier anchors go
 
 ### Pinning
 
-An extension installed from a VSIX with the editor's CLI is marked `"pinned": true, "source": "vsix"` in `extensions.json`, and VS Code doesn't auto-update pinned extensions. This was verified with Insiders 1.151 in an isolated `--extensions-dir`.
+Pinned means `"pinned": true` in the extension's `metadata` in `extensions.json`. VS Code sets it itself for an install of a given version (`code --install-extension anthropic.claude-code@2.1.340`, "Install Specific Version…") and for a VSIX, and it shows updates for a pinned extension without installing them.
 
-A VSIX install names the folder without the platform suffix (`anthropic.claude-code-2.1.341`), so it lands next to the gallery folder (`…-darwin-arm64`). Running windows keep using the old folder until they reload. The CLI leaves old folders on disk and writes no `.obsolete`. After a rollback, the newer folder is still there and `extensions.json` names the older one.
+Verified with Insiders 1.150 in isolated profiles (2026-12-10):
+- Two instances each had 2.1.340 from the gallery. In one, the gate had set the pin before the start. After "Check for Extension Updates", VS Code updated the unpinned one to 2.1.341 and left the pinned one alone.
+- VS Code checks for extension updates about 10–20 s after it starts. Its own update installs the new folder next to the old one and lists the old one in `.obsolete`, which it deletes at its next start.
+- Not verified: whether a VS Code that is already running honors a pin set while it runs, before its next start. The gate doesn't depend on it: an update VS Code makes anyway is caught as a version from outside (below).
+
+**The gate pins in place.** It sets the flag on the installed copy's entry (the file rewritten by a rename) and never reinstalls the same version to pin it. The rehearsal showed why: the CLI, installing 2.1.341 from its VSIX over the gallery's 2.1.341, deleted the gallery folder at once. Open windows run Claude Code from that folder, its `claude` binary for every new session and its webview files for every new view.
+
+Installing *another* version from a VSIX is harmless to open windows:
+- It lands in a folder of its own, without the platform suffix (`anthropic.claude-code-2.1.341`), next to the old folder, which the CLI leaves on disk without writing `.obsolete`. The gate lists the other Claude Code folders there itself.
+- After a rollback, the newer folder is still there and `extensions.json` names the older one.
+- The CLI keeps an entry's pin across a later gallery install of the extension.
 
 So "which folder is installed" must come from `extensions.json`, not from the highest version number. `patch.ts` changes accordingly (below).
 
 ### One run of the gate
 
-`bun run update-gate/update.ts run` does this. The LaunchAgent runs it hourly, at login, and whenever a gated editor's extensions folder changes.
+`bun run update-gate/update.ts run` does this. The LaunchAgent runs it hourly, at login, whenever a gated editor's extensions folder changes, and after a commit in this repo.
 
 1. **Lock** `~/.cce-patch/update-gate.lock` (pid; a dead pid's lock is taken over). If another run holds it, exit.
 2. **Patcher committed?** Run `git status --porcelain` on the patcher's files: `patch.ts`, `remote-bridge/` without its tests, `claude-commit/install.ts`, and `update-gate/` without its tests. If any is changed or untracked, log and stop.
    - The patcher fingerprint is the last commit that touched them. Outside git, it is a hash of their contents.
+   - A git that fails (an Xcode license not yet accepted, say) counts as uncommitted: the gate can't tell.
+   - After a day of waiting, one notification says why ("Update-Schleuse pausiert").
 3. **Each gated editor** (VS Code Insiders, VS Code, where the app and Claude Code are installed):
    1. **Installed version.** Find it with `activeExtensionDir`, and wait (up to 60 s) until the folder is complete.
    2. **Keep it patched with the current patcher.** If this version and fingerprint haven't been checked yet, check its original files in a sandbox.
       - Pass: if the installed files differ from the sandbox's output, patch the folder and confirm it is byte-identical to the sandbox. Notify "jetzt gepatcht" (it was unpatched) or "Patch aktualisiert".
       - Fail on an unpatched folder (a version from outside the gate): reinstall the last good VSIX, patch it and notify. Without a last good VSIX, patch anyway and notify which checks failed.
       - Fail on a folder that is already patched: leave its patch alone. Notify once that the current patcher fails on it.
-   3. **Upgrade.** Ask the Marketplace for the newest stable version for this platform whose engine range fits the editor's version. If it is newer than the installed one, and not already held with the same fingerprint:
+   3. **Pin** whatever stays installed, in place. A version the gate installed from a VSIX is pinned already.
+   4. **Upgrade.** Ask the Marketplace for the newest stable version for this platform whose engine range fits the editor's version. If it is newer than the installed one, and not already held with the same fingerprint:
       - Download its VSIX to `~/.cce-patch/vsix/` and validate it (zip, `extension/package.json` names `anthropic.claude-code` and the version).
       - Check it in a sandbox.
       - Pass: install it with the editor's CLI (clean environment, `--install-extension <vsix> --force`), which pins it, then patch it. Confirm the patched files are byte-identical to the sandbox's. Mark the other Claude Code folders in `.obsolete`, so VS Code deletes them at its next start. Notify "bereit, Fenster neu laden".
@@ -116,12 +129,12 @@ If a part can't run (no browser, names not found, or the original itself doesn't
 - **Agent.** `~/Library/LaunchAgents/local.cce-patch.update-gate.plist`:
   - runs the absolute path of `bun` with `update-gate/update.ts run`;
   - `RunAtLoad`, `StartInterval` 3600;
-  - `WatchPaths`: each gated editor's extensions folder and its `extensions.json`;
+  - `WatchPaths`: each gated editor's extensions folder and its `extensions.json`, and this repo's `.git/logs/HEAD` (a commit can let a held version in);
   - `ProcessType` Background;
   - log in `~/Library/Logs/cce-patch/update-gate.log`, renamed to `.1` past 5 MB.
 
   launchd can read the repo on the external volume (tested with a temporary agent).
-- **`update.ts install-agent`** pins each gated editor's installed version: it downloads the same version's VSIX, checks it, installs and patches it. Then it bootstraps the agent. **`uninstall-agent`** boots it out and deletes the plist, and says how to turn auto-update back on: the extension's context menu, **Auto Update**.
+- **`update.ts install-agent`** refuses while the patcher isn't committed. Otherwise it runs one pass right away, which pins each gated editor's Claude Code in place and shows its result in the terminal, then bootstraps the agent. **`uninstall-agent`** boots it out and deletes the plist, and says how to turn auto-update back on: the extension's context menu, **Auto Update**.
 - **`status`** prints, per editor: the installed version, whether it's pinned and patched, the Marketplace's newest version, and what's held. It also shows the agent and the last run.
 - **`check [version | --dir <folder>]`** runs the check without installing anything, for whoever fixes the patcher.
 

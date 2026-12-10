@@ -3,7 +3,7 @@ import { describe, expect, test } from "bun:test";
 import type { PatchReport } from "../../patch.ts";
 import type { CheckResult, Source } from "../lib/check.ts";
 import type { GatedEditor, Installed } from "../lib/editors.ts";
-import { pauseForEdits, pinEditor, runGate, type GateDeps } from "../lib/gate.ts";
+import { pauseForEdits, runGate, type GateDeps } from "../lib/gate.ts";
 import { emptyState, type GateState } from "../lib/state.ts";
 
 const EDITOR: GatedEditor = { key: "insiders", label: "VS Code Insiders", extDir: "/ext", cli: "/bin/code", cliArgs: [], appVersion: "1.151.0" };
@@ -61,6 +61,12 @@ class World {
       },
       hashes: (dir) => this.hashes[dir] ?? {},
       markObsolete: (_extDir, keep) => this.calls.push(`obsolete keep ${keep}`),
+      pin: (_e, dir) => {
+        this.calls.push(`pin ${dir}`);
+        if (this.installed?.dir !== dir || this.installed.pinned) return false;
+        this.installed = { ...this.installed, pinned: true };
+        return true;
+      },
       notify: (subtitle, message) => this.notes.push(`${subtitle} | ${message}`),
       log: (line) => this.logs.push(line),
       fingerprint: this.fingerprint,
@@ -152,13 +158,14 @@ describe("runGate", () => {
     expect(state.editors[EDITOR.label].held).toBeUndefined();
   });
 
-  test("6. an unpatched version from outside the gate that passes is patched", async () => {
+  test("6. an unpatched version from outside the gate that passes is patched and pinned", async () => {
     const w = new World();
     w.installed = { dir: "/ext/cc-2.1.342", version: "2.1.342", pinned: false, patched: false, remote: false };
     w.latest = "2.1.342";
     const state = checkedState();
     await w.run(state);
-    expect(w.calls).toEqual(["check dir 2.1.342 remote=true", "apply /ext/cc-2.1.342 remote=true"]);
+    expect(w.calls).toEqual(["check dir 2.1.342 remote=true", "apply /ext/cc-2.1.342 remote=true", "pin /ext/cc-2.1.342"]);
+    expect(w.installed!.pinned).toBe(true);
     expect(w.notes).toEqual(["Claude Code 2.1.342 ist jetzt gepatcht | Kam ohne die Update-Schleuse, hat die Prüfung bestanden. Fenster neu laden."]);
     expect(state.editors[EDITOR.label].good).toEqual({ version: "2.1.342" });
   });
@@ -177,7 +184,7 @@ describe("runGate", () => {
       "apply /ext/cc-2.1.341 remote=true",
       "obsolete keep /ext/cc-2.1.341",
     ]);
-    expect(w.installed!.version).toBe("2.1.341");
+    expect(w.installed).toMatchObject({ version: "2.1.341", pinned: true });
     expect(state.editors[EDITOR.label].held).toMatchObject({ version: "2.1.342", failed: ["isOpen forced true"] });
     expect(w.notes).toEqual(["Claude Code 2.1.342 zurückgerollt | Kam ohne die Update-Schleuse und passt nicht zum Patch (Sessions-Panel). Zurück auf 2.1.341: Fenster neu laden."]);
   });
@@ -189,7 +196,7 @@ describe("runGate", () => {
     w.failing["2.1.342"] = ["drafts kept per session"];
     const state = emptyState();
     await w.run(state);
-    expect(w.calls).toEqual(["check dir 2.1.342 remote=true", "apply /ext/cc-2.1.342 remote=true"]);
+    expect(w.calls).toEqual(["check dir 2.1.342 remote=true", "apply /ext/cc-2.1.342 remote=true", "pin /ext/cc-2.1.342"]);
     expect(w.notes).toEqual(["Claude Code 2.1.342 nur teilweise gepatcht | Es fehlt: Entwürfe pro Session. Fenster neu laden; der Patch muss angepasst werden."]);
   });
 
@@ -266,27 +273,26 @@ describe("runGate", () => {
   });
 });
 
-describe("pinEditor", () => {
-  test("reinstalls the installed version from its VSIX and patches it", async () => {
+describe("pinning", () => {
+  test("a gallery copy that is patched and checked is pinned in place: nothing is reinstalled", async () => {
     const w = new World();
     w.installed = { dir: "/ext/cc-2.1.341-darwin-arm64", version: "2.1.341", pinned: false, patched: true, remote: true };
-    const state = emptyState();
-    const line = await pinEditor(w.deps(), state, EDITOR);
-    expect(w.calls).toEqual([
-      "download 2.1.341",
-      "check vsix 2.1.341 remote=true",
-      "install /vsix/cc-2.1.341.vsix",
-      "apply /ext/cc-2.1.341 remote=true",
-      "obsolete keep /ext/cc-2.1.341",
-    ]);
-    expect(line).toContain("pinned");
-    expect(state.editors[EDITOR.label].good).toEqual({ version: "2.1.341" });
+    w.hashes["/ext/cc-2.1.341-darwin-arm64"] = { "webview/index.js": "2.1.341@fp1" };
+    const state = checkedState();
+    const summary = await w.run(state);
+    expect(w.calls).toEqual(["pin /ext/cc-2.1.341-darwin-arm64"]);
+    expect(w.installed!.pinned).toBe(true);
+    expect(w.logs).toContain("VS Code Insiders: pinned Claude Code 2.1.341");
+    expect(w.notes).toEqual([]);
+    expect(summary).toBe("VS Code Insiders: 2.1.341 pinned; 2.1.341 up to date");
   });
 
-  test("an already pinned version is left alone", async () => {
+  test("a version going back to the good one isn't pinned: the good one comes from its VSIX, pinned", async () => {
     const w = new World();
-    expect(await pinEditor(w.deps(), emptyState(), EDITOR)).toContain("already pinned");
-    expect(w.calls).toEqual([]);
+    w.installed = { dir: "/ext/cc-2.1.342", version: "2.1.342", pinned: false, patched: false, remote: false };
+    w.failing["2.1.342"] = ["status dots follow the session (smoke)"];
+    await w.run(checkedState());
+    expect(w.calls.filter((c) => c.startsWith("pin"))).toEqual([]);
   });
 });
 
@@ -298,21 +304,31 @@ describe("pauseForEdits", () => {
   test("waits quietly for a day, then says so once; a full pass ends the pause", async () => {
     notes.length = 0;
     const state = checkedState();
-    pauseForEdits(state, ["patch.ts"], at(0), note);
-    pauseForEdits(state, ["patch.ts"], at(23), note);
+    pauseForEdits(state, { dirty: ["patch.ts"] }, at(0), note);
+    pauseForEdits(state, { dirty: ["patch.ts"] }, at(23), note);
     expect(state.pausedSince).toBe(at(0).toISOString());
     expect(notes).toEqual([]);
 
-    pauseForEdits(state, ["patch.ts", "remote-bridge/bridge.js", "update-gate/update.ts", "update-gate/lib/gate.ts"], at(25), note);
-    pauseForEdits(state, ["patch.ts"], at(30), note);
+    pauseForEdits(state, { dirty: ["patch.ts", "remote-bridge/bridge.js", "update-gate/update.ts", "update-gate/lib/gate.ts"] }, at(25), note);
+    pauseForEdits(state, { dirty: ["patch.ts"] }, at(30), note);
     expect(notes).toEqual([
       "Update-Schleuse pausiert | Der Patcher hat nicht committete Änderungen (patch.ts, remote-bridge/bridge.js, update-gate/update.ts …). Neue Claude-Code-Versionen warten, bis sie committet sind.",
     ]);
 
     await new World().run(state);
     expect(state.pausedSince).toBeUndefined();
-    pauseForEdits(state, ["patch.ts"], at(40), note);
+    pauseForEdits(state, { dirty: ["patch.ts"] }, at(40), note);
     expect(state.pausedSince).toBe(at(40).toISOString());
     expect(notes.length).toBe(1);
+  });
+
+  test("when git fails, the notice says so instead of naming files", () => {
+    notes.length = 0;
+    const state = checkedState();
+    pauseForEdits(state, { dirty: [], error: "git status failed: xcrun: error: invalid active developer path" }, at(0), note);
+    pauseForEdits(state, { dirty: [], error: "git status failed: xcrun: error: invalid active developer path" }, at(24), note);
+    expect(notes).toEqual([
+      "Update-Schleuse pausiert | Der Patcher lässt sich nicht prüfen (git status failed: xcrun: error: invalid active developer path). Neue Claude-Code-Versionen warten, bis das behoben ist.",
+    ]);
   });
 });

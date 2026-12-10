@@ -310,6 +310,7 @@
     - `status`;
     - `check [version] [--dir <folder>] [--no-remote]`: exit 0 on pass, 2 on fail;
     - `install-agent`: pins each gated editor's installed version via download, check, install, apply; then writes and bootstraps the agent;
+      - **Changed in Task 9:** the rehearsal showed that the CLI deletes the folder it replaces when it reinstalls the same version, the folder open windows run Claude Code from. So the pass pins in place instead (`pinInstalled` in `editors.ts`, `GateDeps.pin`, called for whatever stays installed), `pinEditor` is gone, and `install-agent` is one pass followed by the agent. A git that fails counts as uncommitted, and a day of waiting is notified once (`pauseForEdits`).
     - `uninstall-agent`.
 
 - [ ] **Step 1: Write the failing tests.**
@@ -329,7 +330,7 @@
   - Expect 2.1.341 installed, pinned and patched, with sha256 equal to the sandbox's.
   - Then a run with a patcher that fails (an injected check that fails) → held, nothing installed.
 - [ ] **Step 2: Real pin.** Run `bun run update-gate/update.ts install-agent`.
-  - Insiders' Claude Code 2.1.341 is reinstalled from its Marketplace VSIX (pinned), patched, and identical to the sandbox output.
+  - Insiders' Claude Code 2.1.341 is pinned in place (its gallery folder untouched), patched, and identical to the sandbox output (changed from "reinstalled from its VSIX": see Task 8).
   - The agent is loaded, `launchctl kickstart -k gui/<uid>/local.cce-patch.update-gate` runs once, and the log shows a clean run with `status` up to date.
 - [ ] **Step 3: Docs.** A CLAUDE.md "update-gate/" section plus the patch.ts changes; README usage. Commit `📝 Document the update gate`.
 - [ ] **Step 4:** A fresh reviewer on the most capable model reviews the whole change (`git diff ea7cebd..HEAD`). Fix what holds up, re-run the suites, commit.

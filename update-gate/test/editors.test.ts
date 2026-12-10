@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
-import { gatedEditors, installed, installVsix, markObsolete, waitComplete, type GatedEditor } from "../lib/editors.ts";
+import { gatedEditors, installed, installVsix, markObsolete, pinInstalled, waitComplete, type GatedEditor } from "../lib/editors.ts";
 
 let root = "";
 beforeEach(() => {
@@ -56,6 +56,42 @@ describe("installed", () => {
     ]));
     expect(installed({ key: "insiders", label: "x", extDir, cliArgs: [] })?.pinned).toBe(false);
     expect(installed({ key: "insiders", label: "x", extDir: join(root, "none"), cliArgs: [] })).toBeUndefined();
+  });
+});
+
+describe("pinInstalled", () => {
+  test("sets the pin on the folder's own entry and keeps everything else, folder included", () => {
+    const extDir = join(root, "ext");
+    const dir = claudeFolder(extDir, "anthropic.claude-code-2.1.341-darwin-arm64", "2.1.341");
+    const other = { identifier: { id: "ms-python.python" }, version: "2025.1.0", relativeLocation: "ms-python.python-2025.1.0", metadata: { source: "gallery" } };
+    const claude = {
+      identifier: { id: "anthropic.claude-code", uuid: "u-1" },
+      version: "2.1.341",
+      location: { $mid: 1, path: dir, scheme: "file" },
+      relativeLocation: "anthropic.claude-code-2.1.341-darwin-arm64",
+      metadata: { id: "u-1", publisherId: "p-1", targetPlatform: "darwin-arm64", source: "gallery", pinned: false, updated: true },
+    };
+    writeFileSync(join(extDir, "extensions.json"), JSON.stringify([other, claude]));
+    const editor: GatedEditor = { key: "insiders", label: "VS Code Insiders", extDir, cliArgs: [] };
+
+    expect(pinInstalled(editor, dir)).toBe(true);
+    const after = JSON.parse(readFileSync(join(extDir, "extensions.json"), "utf8"));
+    expect(after).toEqual([other, { ...claude, metadata: { ...claude.metadata, pinned: true } }]);
+    expect(installed(editor)?.pinned).toBe(true);
+    expect(readFileSync(join(dir, "extension.js"), "utf8")).toBe("x");
+    expect(pinInstalled(editor, dir)).toBe(false); // already pinned: the file isn't written again
+  });
+
+  test("no entry for the folder, or no readable extensions.json: nothing is written", () => {
+    const extDir = join(root, "ext");
+    const dir = claudeFolder(extDir, "anthropic.claude-code-2.1.341", "2.1.341");
+    const editor: GatedEditor = { key: "insiders", label: "VS Code Insiders", extDir, cliArgs: [] };
+    expect(pinInstalled(editor, dir)).toBe(false);
+    writeFileSync(join(extDir, "extensions.json"), "[{broken");
+    expect(pinInstalled(editor, dir)).toBe(false);
+    expect(readFileSync(join(extDir, "extensions.json"), "utf8")).toBe("[{broken");
+    writeFileSync(join(extDir, "extensions.json"), JSON.stringify([{ identifier: { id: "anthropic.claude-code" }, relativeLocation: "anthropic.claude-code-2.1.340" }]));
+    expect(pinInstalled(editor, dir)).toBe(false);
   });
 });
 

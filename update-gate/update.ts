@@ -11,7 +11,7 @@
  *   check [version]      checks a Marketplace version (default: the newest) without installing it
  *   check --dir <path>   checks a Claude Code folder (its originals: the .bak files where patched)
  *         --no-remote    either check without the phone remote
- *   install-agent        pins the installed Claude Code and starts the LaunchAgent
+ *   install-agent        one pass (which pins Claude Code where it is), then starts the LaunchAgent
  *   uninstall-agent      stops and removes the LaunchAgent (Claude Code stays pinned)
  */
 import { renameSync, statSync } from "fs";
@@ -19,8 +19,8 @@ import { basename, join, resolve } from "path";
 import { compareVersions, patchOne } from "../patch.ts";
 import { AGENT_LABEL, agentInstalled, agentLoaded, agentWatchPaths, gateLogFile, installAgent, uninstallAgent } from "./lib/agent.ts";
 import { checkSource, outputHashes, type Source } from "./lib/check.ts";
-import { gatedEditors, installed, installVsix, markObsolete, waitComplete, type GatedEditor } from "./lib/editors.ts";
-import { pauseForEdits, pinEditor, runGate, type GateDeps } from "./lib/gate.ts";
+import { gatedEditors, installed, installVsix, markObsolete, pinInstalled, waitComplete, type GatedEditor } from "./lib/editors.ts";
+import { pauseForEdits, runGate, type GateDeps } from "./lib/gate.ts";
 import { downloadVsix, latestVersion } from "./lib/marketplace.ts";
 import { smokeTest } from "./lib/smoke.ts";
 import { acquireLock, loadState, pruneVsix, saveState, stateFile, vsixDir, type GateState } from "./lib/state.ts";
@@ -37,7 +37,7 @@ const USAGE = `Usage: bun run update-gate/update.ts <command>
   check [version]      check a Marketplace version (default: the newest) without installing it
   check --dir <path>   check a Claude Code folder
         --no-remote    either check without the phone remote
-  install-agent        pin the installed Claude Code and start the LaunchAgent
+  install-agent        one pass (it pins Claude Code where it is), then start the LaunchAgent
   uninstall-agent      stop and remove the LaunchAgent (Claude Code stays pinned)`;
 
 const UNPIN_HINT =
@@ -72,6 +72,7 @@ function deps(fingerprint: string, editors: GatedEditor[]): GateDeps {
     download: (version) => downloadVsix(version, PLATFORM, vsixDir()),
     check: (src, remote) => checkSource(src, remote, smokeTest),
     install: (e, vsix) => installVsix(e, vsix),
+    pin: pinInstalled,
     apply: (dir, remote) => patchOne(dir, `Claude Code (${basename(dir)})`, false, remote),
     hashes: outputHashes,
     markObsolete,
@@ -87,30 +88,31 @@ function keptVersions(state: GateState): string[] {
   return Object.values(state.editors).flatMap((st) => [st.good?.version, st.held?.version]).filter((v): v is string => !!v);
 }
 
-async function run(): Promise<number> {
-  rotateLog();
+/** One gate pass under the lock; its summary, or undefined when another run holds the lock. */
+async function pass(): Promise<string | undefined> {
   const release = acquireLock();
-  if (!release) {
-    log("another run is still going: skipped");
-    return 0;
-  }
+  if (!release) return undefined;
   try {
     const state = loadState();
     const patcher = patcherStatus(REPO);
     if (!patcher.clean) {
-      pauseForEdits(state, patcher.dirty, new Date(), notify);
+      pauseForEdits(state, patcher, new Date(), notify);
       saveState(state);
-      log(`waiting: the patcher has uncommitted changes (${patcher.dirty.join(", ")})`);
-      return 0;
+      return `waiting: ${patcher.error ?? `the patcher has uncommitted changes (${patcher.dirty.join(", ")})`}`;
     }
     const summary = await runGate(deps(patcher.fingerprint, gatedEditors()), state);
     saveState(state);
     pruneVsix(keptVersions(state), 2);
-    log(summary);
-    return 0;
+    return summary;
   } finally {
     release();
   }
+}
+
+async function run(): Promise<number> {
+  rotateLog();
+  log((await pass()) ?? "another run is still going: skipped");
+  return 0;
 }
 
 function status(): number {
@@ -119,7 +121,8 @@ function status(): number {
   const agent = agentInstalled() ? (agentLoaded() ? `installed and loaded (${AGENT_LABEL})` : `installed, not loaded (${AGENT_LABEL})`) : "not installed";
   console.log("Update gate");
   console.log(`  LaunchAgent: ${agent}`);
-  console.log(`  Patcher: ${patcher.clean ? `committed (${patcher.fingerprint.slice(0, 12)})` : `uncommitted changes, the gate waits: ${patcher.dirty.join(", ")}`}`);
+  const waiting = patcher.error ?? `uncommitted changes (${patcher.dirty.join(", ")})`;
+  console.log(`  Patcher: ${patcher.clean ? `committed (${patcher.fingerprint.slice(0, 12)})` : `${waiting}: the gate waits`}`);
   if (state.pausedSince) console.log(`  Waiting since: ${stamp(new Date(state.pausedSince))}`);
   console.log(`  Last run: ${state.lastRun ? `${stamp(new Date(state.lastRun.at))}: ${state.lastRun.summary}` : "never"}`);
   console.log(`  Log: ${gateLogFile()}`);
@@ -181,7 +184,11 @@ async function check(args: string[]): Promise<number> {
 async function installAgentCommand(): Promise<number> {
   const patcher = patcherStatus(REPO);
   if (!patcher.clean) {
-    console.error(`The patcher has uncommitted changes (${patcher.dirty.join(", ")}).\nCommit them first: the gate only patches with a committed patcher.`);
+    console.error(
+      patcher.error
+        ? `Can't tell whether the patcher is committed: ${patcher.error}`
+        : `The patcher has uncommitted changes (${patcher.dirty.join(", ")}).\nCommit them first: the gate only patches with a committed patcher.`,
+    );
     return 1;
   }
   const editors = gatedEditors();
@@ -189,32 +196,19 @@ async function installAgentCommand(): Promise<number> {
     console.error("Neither VS Code Insiders nor VS Code is installed in /Applications or ~/Applications.");
     return 1;
   }
-  const release = acquireLock();
-  if (!release) {
+  // A first pass right here, so what it does shows in the terminal; it pins Claude Code in place.
+  const summary = await pass();
+  if (!summary) {
     console.error("A gate run is going on right now; try again in a minute.");
     return 1;
   }
-  let failed = false;
-  try {
-    const state = loadState();
-    const d = deps(patcher.fingerprint, editors);
-    for (const e of editors) {
-      try {
-        console.log(await pinEditor(d, state, e));
-      } catch (err) {
-        failed = true;
-        console.error(`${e.label}: could not pin Claude Code: ${err instanceof Error ? err.message : err}`);
-      }
-    }
-    saveState(state);
-  } finally {
-    release();
-  }
+  console.log(`\n${summary}`);
   installAgent({ bun: process.execPath, script: SCRIPT, repo: REPO, watch: agentWatchPaths(editors.map((e) => e.extDir), REPO), log: gateLogFile() });
   console.log(`\nLaunchAgent ${AGENT_LABEL} started: it runs now, hourly, at login, when extensions change and after commits here.`);
   console.log(`Log: ${gateLogFile()}`);
-  console.log("Reload each VS Code window once (Developer: Reload Window), so it runs the pinned copy.");
-  return failed ? 1 : 0;
+  console.log("Claude Code is pinned where it is, so open windows keep running. VS Code honors the pin from its next start");
+  console.log("for sure; an update it still makes before then is checked by the gate within seconds, and patched or rolled back.");
+  return /error/.test(summary) ? 1 : 0;
 }
 
 function uninstallAgentCommand(): number {
