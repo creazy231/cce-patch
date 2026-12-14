@@ -198,6 +198,34 @@
   font-weight: 400;
 }
 
+/* Mark all as read: a small capsule under the counts, there while something is new. Its tap target reaches past
+   the capsule, 44 px tall. */
+.summary-action {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  margin-top: 10px;
+  padding: 0 13px 0 10px;
+  border-radius: 999px;
+  background: var(--accent-wash);
+  color: var(--accent-2);
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.summary-action::before {
+  content: "";
+  position: absolute;
+  inset: -7px -4px;
+}
+
+.summary-action:active {
+  background: var(--bg-4);
+}
+
 /* ---- projects ---- */
 
 .project {

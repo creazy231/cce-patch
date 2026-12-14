@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { RemoteError, type ClientEvents, type ClientState } from "../src/lib/client";
 import { saveMacs, selectMac, type Mac } from "../src/lib/macs";
 import type { Ack, ImageUpload, Pending, PhoneMessage, Project, SessionSummary, UsageFrame } from "../src/lib/protocol";
-import { isNew } from "../src/lib/readstate";
+import { isNew, loadReadState } from "../src/lib/readstate";
 import { ensureVapidKeys, setBadgeCount, type PushEnv, type PushPrefs, type PushSetup } from "../src/lib/push";
 import { buildTranscript } from "../src/lib/transcript";
 import type { Source } from "../src/state/source";
@@ -1176,9 +1176,71 @@ describe("new on this phone", () => {
     expect(localStorage.getItem("cce-remote:read:b")).not.toBeNull();
   });
 
+  test("mark all as read: nothing is new, it is kept for this Mac, and later activity is new again", () => {
+    phoneNow = 50_000;
+    readStore();
+    welcomeAt(50_000);
+    fake.emit("projects", projectsWith(49_000));
+    phoneNow = 61_000;
+    fake.emit("projects", projectsWith(60_000));
+    expect(isNew(s1(), store.state.read)).toBe(true);
+    phoneNow = 62_000;
+    store.markAllRead();
+    expect(isNew(s1(), store.state.read)).toBe(false);
+    expect(loadReadState(MAC_A.id, localStorage)).toEqual(store.state.read);
+    expect(store.state.read?.baseline).toBe(61_000); // up to the last frame: the list on screen
+    fake.emit("projects", projectsWith(63_000));
+    expect(isNew(s1(), store.state.read)).toBe(false);
+    fake.emit("projects", projectsWith(63_001));
+    expect(isNew(s1(), store.state.read)).toBe(true);
+  });
+
+  test("mark all as read covers every window", () => {
+    phoneNow = 50_000;
+    readStore();
+    welcomeAt(50_000);
+    const session = (id: string, lastModified: number): SessionSummary => ({ id, title: id, lastModified, state: "idle", live: true, pendingCount: 0 });
+    const windows = (lastModified: number): Project[] => [
+      { id: "w1", name: "acme", folders: ["~/acme"], editor: "Visual Studio Code", claudeOpen: true, sessions: [session("a1", lastModified), session("a2", lastModified - 1)] },
+      { id: "w2", name: "kit", folders: ["~/kit"], editor: "Cursor", claudeOpen: true, sessions: [session("b1", lastModified)] },
+    ];
+    fake.emit("projects", windows(49_000));
+    phoneNow = 70_000;
+    fake.emit("projects", windows(69_000));
+    const newOnes = () => store.state.projects.flatMap((p) => p.sessions).filter((s) => isNew(s, store.state.read));
+    expect(newOnes()).toHaveLength(3);
+    store.markAllRead();
+    expect(newOnes()).toHaveLength(0);
+  });
+
+  test("mark all as read covers what reached this phone, not what happened while it was away", () => {
+    phoneNow = 50_000;
+    readStore();
+    welcomeAt(50_000);
+    fake.emit("projects", projectsWith(49_000));
+    phoneNow = 61_000;
+    fake.emit("projects", projectsWith(60_000));
+    visible(false); // the phone is locked; Claude finishes meanwhile, but nothing reaches the suspended app
+    phoneNow = 600_000;
+    visible(true); // back in front: the old socket still looks open
+    store.markAllRead(); // on the list from before the lock
+    expect(isNew(s1(), store.state.read)).toBe(false);
+    fake.emit("projects", projectsWith(300_000)); // the Mac's list shows what happened meanwhile
+    expect(isNew(s1(), store.state.read)).toBe(true);
+  });
+
+  test("mark all as read does nothing before the first list", () => {
+    phoneNow = 50_000;
+    readStore();
+    store.markAllRead();
+    expect(store.state.read).toBeNull();
+    expect(localStorage.getItem("cce-remote:read:a")).toBeNull();
+  });
+
   test("the demo keeps read state in memory only", () => {
     fake.emit("projects", projectsWith(49_000));
     expect(store.state.read).not.toBeNull();
+    store.markAllRead();
     const keys = [...(localStorage as unknown as { data: Map<string, string> }).data.keys()];
     expect(keys.filter((key) => key.startsWith("cce-remote:read:"))).toEqual([]);
   });

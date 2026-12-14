@@ -8,7 +8,7 @@ import type { ReadState } from "../lib/readstate";
 import { branchLabel, folderLabel, relativeTime, shortEditor, type DotState } from "../state/format";
 import { dotState, homeSections, tally as tallyOf, type ActiveRow, type WindowSection } from "../state/home";
 import { waitingCount } from "../state/store";
-import { Branch, ChevronDown, ChevronRight, Ellipsis, Laptop, Plus, Sliders, Terminal } from "./icons";
+import { Branch, Check, ChevronDown, ChevronRight, Ellipsis, Laptop, Plus, Sliders, Terminal } from "./icons";
 import { ConnectionBanner, Sheet, StatusDot, memo, useApp, type SheetAction } from "./ui";
 import { UsageCard } from "./UsageCard";
 
@@ -110,7 +110,7 @@ export function Home() {
             </h1>
             <ChevronDown size={20} stroke={2.4} class="hero-chevron" />
           </button>
-          <Summary tally={tally} projects={projects.length} conn={conn} />
+          <Summary tally={tally} projects={projects.length} conn={conn} onMarkAllRead={() => store.markAllRead()} />
         </div>
 
         {state.usage && <UsageCard usage={state.usage} macNow={store.macNow()} />}
@@ -159,13 +159,15 @@ export function Home() {
   );
 }
 
-function Summary({ tally, projects, conn }: { tally: { waiting: number; running: number; new: number }; projects: number; conn: string }) {
+/** The counts under the title; while something is new, the button that marks it all read. */
+function Summary(props: { tally: { waiting: number; running: number; new: number }; projects: number; conn: string; onMarkAllRead: () => void }) {
+  const { tally, projects, conn } = props;
   if (projects === 0) return <p class="summary">{conn === "open" ? "Nothing open right now" : " "}</p>;
   const parts: Array<[DotState, string]> = [];
   if (tally.waiting) parts.push(["waiting", `${tally.waiting} need${tally.waiting === 1 ? "s" : ""} you`]);
   if (tally.running) parts.push(["running", `${tally.running} running`]);
   if (tally.new) parts.push(["new", `${tally.new} new`]);
-  return (
+  const counts = (
     <p class="summary">
       {parts.length === 0 ? (
         <span class="summary-part quiet">All quiet</span>
@@ -181,6 +183,16 @@ function Summary({ tally, projects, conn }: { tally: { waiting: number; running:
         {projects} {projects === 1 ? "window" : "windows"}
       </span>
     </p>
+  );
+  if (tally.new === 0) return counts;
+  return (
+    <>
+      {counts}
+      <button type="button" class="summary-action" onClick={props.onMarkAllRead}>
+        <Check size={15} stroke={2.6} />
+        Mark all as read
+      </button>
+    </>
   );
 }
 

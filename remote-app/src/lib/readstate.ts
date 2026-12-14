@@ -92,6 +92,29 @@ export function markSeen(state: ReadState, sessionId: string, at: number): ReadS
   return { ...state, seen: { ...state.seen, [sessionId]: at } };
 }
 
+/**
+ * Mark all as read: everything up to `at` counts as read. The baseline moves up to it, so a session not listed now
+ * (its window is closed) doesn't turn new for older activity when it comes back, and seen times it covers go. Each
+ * listed session also counts as read up to its own last activity, in the Mac's own clock (whatever the estimate of
+ * that clock). Without a time (`at` not finite), the baseline stays where it is. The same object when nothing changed.
+ */
+export function markAllSeen(state: ReadState, sessions: Iterable<SessionSummary>, at: number): ReadState {
+  const baseline = Number.isFinite(at) ? Math.max(state.baseline, at) : state.baseline;
+  let changed = baseline !== state.baseline;
+  const seen: Record<string, number> = {};
+  for (const [id, upTo] of Object.entries(state.seen)) {
+    if (upTo > baseline) seen[id] = upTo;
+    else changed = true;
+  }
+  for (const session of sessions) {
+    if (session.lastModified > (seen[session.id] ?? baseline)) {
+      seen[session.id] = session.lastModified;
+      changed = true;
+    }
+  }
+  return changed ? { baseline, seen } : state;
+}
+
 /** Whether a session has activity this phone hasn't shown yet. Running and waiting sessions never count: they are active. */
 export function isNew(session: SessionSummary, state: ReadState | null): boolean {
   if (!state || session.state === "waiting" || session.state === "running") return false;

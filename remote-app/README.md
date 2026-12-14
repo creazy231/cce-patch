@@ -76,7 +76,7 @@ A notification can wait on Apple's push service until the phone is reachable; wa
   - **When no session is open.** The Mac reads fresh numbers through a Claude Code session that is open in one of its VS Code windows, at most once a minute. Without one, the card shows the last numbers and how old they are.
   - **What it needs.** Claude Code 2.1.325 or later (older versions, such as Cursor's, have no usage meter), and a Claude subscription login. An API key has no such limits.
 - **Active.** Every session that is running or waiting for you, from all windows, in one list. Each row names its window, and the window lists below hold the rest.
-- **New.** A green dot marks a session with activity this phone hasn't shown yet. Opening it here clears it. Each phone keeps its own, apart from VS Code: reading a session in VS Code doesn't clear it here, nor the other way round.
+- **New.** A green dot marks a session with activity this phone hasn't shown yet. Opening it here clears it. While any session is new, **Mark all as read** under the counts at the top clears them all at once, for instance after you read them in VS Code. Each phone keeps its own, apart from VS Code: reading a session in VS Code doesn't clear it here, nor the other way round.
 
 ## Slash commands
 

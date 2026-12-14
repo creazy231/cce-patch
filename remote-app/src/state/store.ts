@@ -4,7 +4,7 @@
 import { RemoteClient, RemoteError, pairWithMac, type ClientState } from "../lib/client";
 import { loadMacs, removeMac as forgetMac, selectMac, selectedMacId, upsertMac, type Mac } from "../lib/macs";
 import { defaultDeviceName, parsePairingInput, type PairingInput } from "../lib/pairing";
-import { forgetReadState, loadReadState, markSeen, saveReadState, type ReadState } from "../lib/readstate";
+import { forgetReadState, loadReadState, markAllSeen, markSeen, saveReadState, type ReadState } from "../lib/readstate";
 import {
   currentSetup,
   isPushOn,
@@ -1292,6 +1292,21 @@ export class Store {
   private noteSeen(): void {
     const shown = this.viewing(true);
     if (shown) this.markRead(shown);
+  }
+
+  /**
+   * Mark all as read, for the selected Mac: every session up to the last frame that reached this phone (the list on
+   * screen; not "now", as in markRead), and each listed one at least up to its last activity in that list.
+   */
+  markAllRead(): void {
+    const read = this.state.read;
+    const macId = this.state.macId;
+    if (!read || !macId) return;
+    const sessions = this.state.projects.flatMap((project) => project.sessions);
+    const next = markAllSeen(read, sessions, Math.min(this.macNow(), this.lastFrameAt + this.skew));
+    if (next === read) return;
+    if (!this.state.demo) saveReadState(macId, next);
+    this.set({ read: next });
   }
 
   // ---- badge and toasts ----
