@@ -151,7 +151,7 @@ function escRepl(v: string): string {
 }
 
 // ── Webview JS patches: sessions sidebar always open ──
-function patchWebviewJs(code: string): { patched: string; count: number; outsideClicks: boolean; listGated?: boolean } {
+function patchWebviewJs(code: string): { patched: string; count: number; outsideClicks: boolean; windowFocus: boolean; listGated?: boolean } {
   let patched = code;
   let count = 0;
 
@@ -161,7 +161,7 @@ function patchWebviewJs(code: string): { patched: string; count: number; outside
 
   if (!cssModuleMatch) {
     console.log("  Could not find sessions dropdown CSS module");
-    return { patched, count, outsideClicks: true, listGated: undefined };
+    return { patched, count, outsideClicks: true, windowFocus: true, listGated: undefined };
   }
 
   const cssVar = cssModuleMatch[1];
@@ -173,7 +173,7 @@ function patchWebviewJs(code: string): { patched: string; count: number; outside
   const cssUseIdx = patched.indexOf(`${cssVar}.overlay`);
   if (cssUseIdx === -1) {
     console.log(`  Could not find ${cssVar}.overlay usage`);
-    return { patched, count, outsideClicks: true, listGated: undefined };
+    return { patched, count, outsideClicks: true, windowFocus: true, listGated: undefined };
   }
 
   // NOTE: the component name is minified and may start with `$` (e.g. `$ot` in
@@ -183,7 +183,7 @@ function patchWebviewJs(code: string): { patched: string; count: number; outside
   const allFuncMatches = [...searchBack.matchAll(/function\s+([\w$]+)\(\{isOpen:([\w$]+),/g)];
   if (allFuncMatches.length === 0) {
     console.log("  Could not find sessions dropdown function");
-    return { patched, count, outsideClicks: true, listGated: undefined };
+    return { patched, count, outsideClicks: true, windowFocus: true, listGated: undefined };
   }
   const funcMatch = allFuncMatches[allFuncMatches.length - 1];
   const funcName = funcMatch[1];
@@ -285,6 +285,39 @@ function patchWebviewJs(code: string): { patched: string; count: number; outside
       // A capture listener for pointer presses in another shape: it would take the window's clicks.
       outsideClicks = false;
       console.log(`  ${funcName} listens for presses on the document in a shape this patch doesn't know`);
+    }
+  }
+
+  // Step 3d (2.1.347+, the new look, where the dropdown can delete sessions): while open with
+  // `onDeleteSession`, the dropdown puts the focus back in its search field whenever the window
+  // gets the focus while nothing has it (the delete dialog closing):
+  //   let F=e&&y!==void 0;L(()=>{if(!F)return;function G(){if(document.activeElement===document.body&&!Zr())W.current?.querySelector("input")?.focus()}return window.addEventListener("focus",G),()=>window.removeEventListener("focus",G)},[F])
+  // The panel is always open, so every return to the window would land in the panel's search
+  // field instead of the message box: the effect never adds the listener. Its condition must be
+  // the open state or a `let` that starts with it; any other window focus listener left in the
+  // component's body fails the check.
+  let windowFocus = true; // no window focus listener left in the panel
+  const focusOpen = patched.indexOf("}){", patched.indexOf(guardAnchor));
+  if (patched.indexOf(guardAnchor) !== -1 && focusOpen !== -1) {
+    const from = focusOpen + 3;
+    const bodyOf = () => {
+      const close = findClose(patched, focusOpen + 2, 60000);
+      return patched.substring(from, close > 0 ? close : from + 6000);
+    };
+    const handler = `function (${ID})\\(\\)\\{(?:[^{}]|\\{[^{}]*\\})*\\}return window\\.addEventListener\\("focus",`;
+    const body = bodyOf();
+    const fromOpen = (v: string) => v === isOpenVar || new RegExp(`(?:let |,)${escRe(v)}=${openEsc}&&`).test(body);
+    const refocus = [...body.matchAll(new RegExp(`if\\(!(${ID})\\)return;(?=${handler}\\2\\))`, "g"))].filter((m) => fromOpen(m[1]));
+    for (const m of refocus.reverse()) {
+      const at = from + m.index!;
+      patched = patched.substring(0, at) + `if(/*patched:no-refocus*/!0||!${m[1]})return;` + patched.substring(at + m[0].length);
+      count++;
+    }
+    if (refocus.length > 0) console.log(`  The panel no longer takes the focus when the window gets it (window focus listener left out)`);
+    const left = bodyOf().replace(new RegExp(`if\\(/\\*patched:no-refocus\\*/!0\\|\\|!${ID}\\)return;${handler}\\1\\)`, "g"), "");
+    if (left.includes('window.addEventListener("focus"')) {
+      windowFocus = false;
+      console.log(`  ${funcName} listens for the window's focus in a shape this patch doesn't know`);
     }
   }
 
@@ -397,7 +430,7 @@ function patchWebviewJs(code: string): { patched: string; count: number; outside
     console.log(`  Made onClose a no-op`);
   }
 
-  return { patched, count, outsideClicks, listGated: sessionsListGated(patched, mountEsc) };
+  return { patched, count, outsideClicks, windowFocus, listGated: sessionsListGated(patched, mountEsc) };
 }
 
 // ── Webview JS patches: drag-to-resize the sessions panel ──
@@ -1664,6 +1697,9 @@ export function patchOne(extDir: string, label: string, revert: boolean, remote:
     // 2.1.339+: while open, the dropdown listens for presses on the whole document. Left in, it
     // would take every click in the window: no text selection in the chat, focus pulled to the input.
     ["clicks outside the panel left alone", sidebarResult.outsideClicks],
+    // 2.1.347+ (new look): while open, the dropdown moves the focus into its search field whenever
+    // the window gets it with nothing focused. Left in, every return to the window would land there.
+    ["window focus not pulled into the panel", sidebarResult.windowFocus],
     ["status dot injected", wvJsCode.includes("cce-status-dot")],
     ["current file/selection not attached by default", selResult.count > 0],
     // The handle renders whatever the state (2.1.339 renders the overlay, its slot, only while a prompt waits).
