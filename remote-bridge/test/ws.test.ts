@@ -752,18 +752,27 @@ describe("handshake", () => {
 describe("lifecycle corners", () => {
   test("a connection accepted after its socket is gone still emits close, once", async () => {
     // A caller that checks something asynchronously before it accepts can find the client gone by then.
+    // Here the check ends once the client is gone, and the client goes only once the server has its
+    // request: fixed waits let a busy machine turn that order around (no request, nothing to accept).
+    const requests = queue<true>();
     const codes = queue<number>();
+    let goneAtAccept: boolean | undefined;
     const late = await listenUpgrade((req, socket, head) => {
-      setTimeout(() => {
-        const conn = acceptWebSocket(req, socket, head);
-        conn!.on("close", (code: number) => codes.push(code));
-      }, 80);
+      requests.push(true);
+      socket.once("close", () =>
+        setImmediate(() => {
+          goneAtAccept = socket.destroyed;
+          const conn = acceptWebSocket(req, socket, head);
+          conn!.on("close", (code: number) => codes.push(code));
+        }),
+      );
     });
     try {
       const client = net.connect(late.port, "127.0.0.1", () => client.write(upgradeRequest()));
-      await sleep(20);
+      await requests.next("the request");
       client.destroy();
       expect(await codes.next("the close event")).toBe(1006);
+      expect(goneAtAccept).toBe(true);
       await sleep(50);
       expect(codes.pending).toBe(0);
     } finally {
