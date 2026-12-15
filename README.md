@@ -16,6 +16,8 @@
 
 The sessions list becomes a **permanent sidebar panel** (80/20 split) instead of a floating dropdown. No more opening and closing — all your sessions are always visible alongside the chat.
 
+The panel follows the look Claude Code is in. In the default look it reads like a native VS Code view. In Claude Code's **new look** (the `claudeCode.newLook` setting) it keeps the new look's own sessions card, docked beside the chat: its tabs with the underline, the flat search field, its rows and group headers, on the chat's background behind a hairline. The Connection tab and the status dots follow it there too.
+
 ### Live Session Status Dots
 
 Each session displays a colored status indicator:
@@ -27,9 +29,19 @@ Each session displays a colored status indicator:
 | <img src="https://img.shields.io/badge/●-F97316?style=flat-square&labelColor=F97316&color=F97316" height="12"> | **Waiting** | Needs user input (pulsing) |
 | <img src="https://img.shields.io/badge/●-6B7280?style=flat-square&labelColor=6B7280&color=6B7280" height="12"> | **Seen** | Task completed and already viewed |
 
-### Screenshot
+In Claude Code's new look the dots take the new look's own marks instead, the ones it gives its own sessions: three orange working dots while **running**, a blue dot with a halo while **waiting** (with the session's name in the stronger ink), the orange unread dot once **done** (the name stronger too), and no dot once **seen**, as the new look shows none for an idle session. They stay on the left of the session's name, as in the default look:
 
-![Patched Claude Code extension showing persistent sessions sidebar with live status dots](screenshots/1.png)
+<img src="screenshots/new-look-dots.png" width="393" alt="Four sessions in the new look's panel: three orange working dots (running), a blue dot with a halo (waiting), an orange dot (done) and no dot (seen)">
+
+### Screenshots
+
+Claude Code's new look (the `claudeCode.newLook` setting):
+
+![The patched extension in Claude Code's new look: the sessions panel docked beside the chat, with the new look's status marks](screenshots/new-look.png)
+
+The default look:
+
+![The patched extension in the default look: the sessions panel styled like a VS Code view, with colored status dots](screenshots/default-look.png)
 
 ### Include Selection Default Off
 
@@ -45,7 +57,9 @@ A **Generate Commit Message with Claude** button for the Source Control view (a 
 
 ### Phone Remote
 
-A **Connection** tab next to **Local** and **Web** in the sessions panel puts this Mac on your [Tailscale](https://tailscale.com) network, so **CCE Remote**, a web app you add to your phone's home screen (in [`remote-app/`](remote-app/)), can follow and drive your Claude Code sessions: every open VS Code window shows up as a project with its sessions and their live status, and from the phone you can read a session as it streams, answer permission prompts, questions and plan approvals, send messages (photos too), stop a turn, and start new sessions, which open where you keep Claude Code in VS Code (the sidebar or an editor tab).
+<img src="screenshots/connection.png" align="right" width="319" alt="The Connection tab in the new look, connected: the Mac's Tailscale address, a pairing QR code with its one-time code, the phone app address and the paired devices">
+
+A **Connection** tab next to **Local** and **Cloud** (**Web** before Claude Code 2.1.334) in the sessions panel puts this Mac on your [Tailscale](https://tailscale.com) network, so **CCE Remote**, a web app you add to your phone's home screen (in [`remote-app/`](remote-app/)), can follow and drive your Claude Code sessions: every open VS Code window shows up as a project with its sessions and their live status, and from the phone you can read a session as it streams, answer permission prompts, questions and plan approvals, send messages (photos too), stop a turn, and start new sessions, which open where you keep Claude Code in VS Code (the sidebar or an editor tab).
 
 - **Off until you turn it on.** Nothing listens until you click **Connect with Tailscale**. Then it stays on (every window joins in, and it comes back when VS Code starts again) until you click **Disconnect**. Closing the last remaining VS Code window on its own turns `tailscale serve` off until the next start. Quitting VS Code with two or more windows open leaves serve on (the windows stop together, so none of them is the last one), and so does a crash: until VS Code starts again, you click **Disconnect**, or you run `bun run patch.ts --revert`.
 - **Only your phone, only inside your tailnet.** The Mac is reachable through `tailscale serve` (HTTPS on its Tailscale name, port 47821), never through Tailscale Funnel or a public address. A phone has to belong to the Mac's own Tailscale user and is paired once with a one-time code (QR code or link) from the Connection tab; it then has its own token, which **Paired devices** can revoke.
@@ -207,13 +221,14 @@ Settings: `claudeCommit.model` (`haiku` by default, the fastest; `sonnet`, `opus
 
 ## How It Works
 
-The patcher modifies three files inside each editor's Claude Code extension directory, and adds one folder:
+The patcher modifies these files inside each editor's Claude Code extension directory, and adds one folder:
 
 | File | What Changes |
 |------|-------------|
 | `extension.js` | Enables `sessionsListEnabled` and `primaryEditorEnabled` feature flags, starts the CLI with `--effort max` unless another level is set, hands each window's webview provider to the phone remote bridge |
 | `webview/index.js` | Removes dropdown close behavior, injects status dot elements, defaults "Include Selection" to off, keeps each session's draft, adds the Connection tab |
 | `webview/index.css` | Restyles the dropdown as a fixed sidebar panel, adds status dot styles with pulse animations, styles the Connection tab |
+| `webview/newLook.css` | The same for Claude Code's new look (its stylesheet since 2.1.333), in the new look's design: the sessions card docked as the panel, the new look's dot marks, the Connection tab in its tokens |
 | `cce-remote/` (new) | The phone remote bridge, copied from `remote-bridge/` |
 
 ### Safety
