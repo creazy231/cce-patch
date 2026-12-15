@@ -232,13 +232,18 @@ async function hubAndPeer(options: Record<string, any> = {}) {
   const port = await freePort();
   const env = tempEnv(port);
   const tailscale = fakeTailscale();
-  const a = makeCoordinator(env, { folder: "/work/a", tailscale, ...options });
+  let hub: Hub | undefined; // the hub window's, made by the test's own createHub when it gives one
+  const createHub = (hubOptions: any) => (hub = options.createHub ? options.createHub(hubOptions) : new Hub(hubOptions));
+  const a = makeCoordinator(env, { folder: "/work/a", tailscale, ...options, createHub });
   a.coordinator.start();
   await a.coordinator.connect();
   const b = makeCoordinator(env, { folder: "/work/b", tailscale, ...options });
   options.beforePeer?.(b);
   b.coordinator.start();
-  await until("the second window to join", () => b.coordinator.role === "peer");
+  // Joined once both windows say so: the peer as soon as it has sent its proof, the hub only once it
+  // has read it, a turn of the event loop later. Until then the hub counts one window, and its stop()
+  // takes it for the last one (serve off).
+  await until("the second window to join", () => b.coordinator.role === "peer" && hub?.peerCount() === 1);
   return { port, env, a, b, tailscale };
 }
 
