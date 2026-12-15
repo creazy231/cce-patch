@@ -29,9 +29,9 @@ Each session displays a colored status indicator:
 | <img src="https://img.shields.io/badge/●-F97316?style=flat-square&labelColor=F97316&color=F97316" height="12"> | **Waiting** | Needs user input (pulsing) |
 | <img src="https://img.shields.io/badge/●-6B7280?style=flat-square&labelColor=6B7280&color=6B7280" height="12"> | **Seen** | Task completed and already viewed |
 
-In Claude Code's new look the dots take the new look's own marks instead, the ones it gives its own sessions: three orange working dots while **running**, a blue dot with a halo while **waiting** (with the session's name in the stronger ink), the orange unread dot once **done** (the name stronger too), and no dot once **seen**, as the new look shows none for an idle session. They stay on the left of the session's name, as in the default look:
+In Claude Code's new look the dots take the new look's own marks instead, the ones it gives its own sessions: three orange working dots while **running**, a blue dot with a halo while **waiting** (with the session's name in the stronger ink), and the orange unread dot once **done** (the name stronger too). A **seen** session keeps its gray dot, where the new look itself shows none. They stay on the left of the session's name, as in the default look:
 
-<img src="screenshots/new-look-dots.png" width="393" alt="Four sessions in the new look's panel: three orange working dots (running), a blue dot with a halo (waiting), an orange dot (done) and no dot (seen)">
+<img src="screenshots/new-look-dots.png" width="393" alt="Four sessions in the new look's panel: three orange working dots (running), a blue dot with a halo (waiting), an orange dot (done) and a gray dot (seen)">
 
 ### Screenshots
 

@@ -95,7 +95,7 @@ describe("the new look (newLook.css)", () => {
     expect(newLook).not.toMatch(/cce-status-dot\{order:/);
   });
 
-  test("the status dots take the new look's marks: working dots, the waiting halo, the unread colour, no dot once seen", () => {
+  test("the status dots take the new look's marks: working dots, the waiting halo, the unread colour, and gray once seen", () => {
     const { newLook, oldLook } = patched();
     const dot = (status: string) => rules(newLook).find(([selector]) => selector === `[data-look=new] .cce-status-dot[data-status="${status}"]`)?.[1] ?? "";
     expect(dot("running")).toContain("mask:var(--app-working-dots-mask)");
@@ -103,7 +103,10 @@ describe("the new look (newLook.css)", () => {
     expect(dot("waiting")).toContain("box-shadow:0 0 0 2.5px");
     expect(dot("waiting")).toContain("var(--dot-waiting");
     expect(dot("done")).toContain("background:var(--app-spinner-foreground)");
-    expect(dot("seen")).toBe("display:none");
+    // A seen (inactive) session keeps the default look's gray dot, where the new look itself shows none:
+    // one rule for it, the default look's, neither hidden nor recoloured.
+    const seen = rules(newLook).filter(([selector]) => selector.endsWith('.cce-status-dot[data-status="seen"]')).map(([, declarations]) => declarations);
+    expect(seen).toEqual(["background:#6B7280"]);
     // A session that's done or waiting gets the strong ink on its name, as the new look's own dots do.
     expect(newLook).toContain(`[data-look=new] .cce-status-dot:is([data-status="done"],[data-status="waiting"])~.sessionName_q1{color:var(--app-ink-strong)}`);
     // The default look keeps its colours.

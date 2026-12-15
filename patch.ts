@@ -963,8 +963,8 @@ function vsCodeLookRules(P: string): [string, string][] {
  * row's end). It takes the gutter the Sessions view gives its dots (NEW_LOOK_DOT_RULES' margins, which
  * with the row's 8px gap take no room), so the rows make room for the mark: `--mark + 14px` puts the
  * dot's centre in the column of the group headers' chevrons (`8px + --mark/2`: the card centres them in
- * a mark-wide slot) and every name where the group names start (`8px + --mark + 6px` gap), with a dot
- * or without (a seen session has none).
+ * a mark-wide slot) and every name where the group names start (`8px + --mark + 6px` gap): the dot takes
+ * no room of its own.
  */
 function newLookPanelRules(P: string): [string, string][] {
   const P2 = P.repeat(2);
@@ -1014,8 +1014,9 @@ function patchNewLookPanelCss(css: string, jsCode: string): { patched: string; c
 // The new look (newLook.css) has dots of its own (`[data-status-dot]`, which ours hides), and ours take
 // their marks there: the chat font's dot size (`--dot`, on the card and the Session Manager view) in
 // the row's gutter, as the Session Manager view has it (the panel's rows make room for it:
-// patchSessionsPanelCss), three working dots while running, the waiting colour with its halo, the
-// unread colour (the spinner's) once done, and no dot once seen, as an idle session has none.
+// patchSessionsPanelCss), three working dots while running, the waiting colour with its halo, and the
+// unread colour (the spinner's) once done. Once seen it keeps the default look's gray, where the new look
+// shows nothing for an idle session: every row has its dot, the inactive ones included.
 const NEW_LOOK_DOT_RULES = [
   "[data-look=new] .cce-status-dot{width:var(--dot,8px);height:var(--dot,8px);" +
     "margin-inline:calc((var(--mark,14px) + var(--dot,8px))/-2 - 6px) calc((var(--mark,14px) - var(--dot,8px))/2 - 2px);transition:none}",
@@ -1023,7 +1024,6 @@ const NEW_LOOK_DOT_RULES = [
   '[data-look=new] .cce-status-dot[data-status="waiting"]{background:var(--dot-waiting,var(--app-waiting-mark));' +
     "box-shadow:0 0 0 2.5px color-mix(in srgb,var(--dot-waiting,var(--app-waiting-mark)) 35%,transparent);animation:none}",
   '[data-look=new] .cce-status-dot[data-status="done"]{background:var(--app-spinner-foreground)}',
-  '[data-look=new] .cce-status-dot[data-status="seen"]{display:none}',
 ];
 
 function patchStatusDotsCss(css: string, newLook = false): { patched: string; count: number } {
