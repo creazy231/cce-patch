@@ -132,12 +132,15 @@ describe("patchOne's report", () => {
     atVersion("2.1.340", ["groupName"]);
     let checks = new Map(patchOne(dir, "synthetic", false, true).checks);
     expect(checks.get("panel look (index.css)")).toBe(false);
-    expect(checks.get("new look card → panel (newLook.css)")).toBe(false);
+    // The new look keeps the card's own group headers: none of its rules name the class.
+    expect(checks.get("panel look (newLook.css)")).toBe(true);
+    expect(checks.get("new look card → panel (newLook.css)")).toBe(true);
     expect(checks.get("Connection tab style (index.css)")).toBe(true);
     atVersion("9.9.9", ["searchRow"]);
     checks = new Map(patchOne(dir, "synthetic", false, true).checks);
     expect(checks.get("Connection tab style (index.css)")).toBe(false);
     expect(checks.get("panel look (index.css)")).toBe(false);
+    expect(checks.get("panel look (newLook.css)")).toBe(false);
   });
 
   test("before 2.1.340 a missing class only skips its rules (2.1.220 has no session groups)", () => {

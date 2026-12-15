@@ -862,11 +862,17 @@ function patchWebviewCss(css: string, jsCode: string): { patched: string; count:
 }
 
 // ── Webview CSS patches: sessions panel look + resize handle ──
-// Makes the panel read like a native VS Code view (the Explorer and the workbench
-// tab strips are the reference), using only VS Code theme tokens so it follows any
-// theme. Everything is scoped to the panel this patch adds: the standalone Session
-// Manager view renders the same list and keeps its upstream look.
-function patchSessionsPanelCss(css: string, jsCode: string): { patched: string; count: number; skipped: string[] } {
+// The default look (index.css) makes the panel read like a native VS Code view (the Explorer and the
+// workbench tab strips are the reference), using only VS Code theme tokens so it follows any theme.
+// The new look (newLook.css) keeps its own sessions card instead, docked by patchNewLookPanelCss: its
+// tabs with the underline, the flat search field, its rows, group headers and counts. Only what a
+// docked panel needs goes on top there: the tab row and the search field stacked at every width (the
+// card puts them side by side from 20.4em on, too tight with the Connection tab as a third), room on
+// the rows' left for the status dot (before the name, as in the default look and the new look's
+// Sessions view), and the strong ink on the name of a session that's done or waiting, as the new
+// look's own dots give it. Everything else is scoped to the panel this patch adds: the standalone
+// Session Manager view renders the same list and keeps its upstream look.
+function patchSessionsPanelCss(css: string, jsCode: string, newLook = false): { patched: string; count: number; skipped: string[] } {
   const dropdown = jsCode.match(/dropdown:"(dropdown_\w+)"/)?.[1];
   const listModule = jsCode.match(/[\w$]+=\{[^}]*sessionItem:"sessionItem_\w+"[^}]*\}/)?.[0];
   if (!dropdown || !listModule) {
@@ -875,7 +881,6 @@ function patchSessionsPanelCss(css: string, jsCode: string): { patched: string; 
   }
   const listClass = (k: string) => listModule.match(new RegExp(`\\b${k}:"(${k}_\\w+)"`))?.[1];
   const P = `.${dropdown}`;
-  const titleLine = "border-bottom:1px solid var(--app-primary-border-color,var(--vscode-panel-border))";
   // [selector, declarations]; `{name}` is that sessions-list class.
   const rules: [string, string][] = [
     // Resize handle: a VS Code sash — 4px grab area over the divider, the theme's
@@ -885,6 +890,26 @@ function patchSessionsPanelCss(css: string, jsCode: string): { patched: string; 
     [".cce-sash:hover::before", "background:var(--vscode-sash-hoverBorder,var(--vscode-focusBorder));transition-delay:.3s"],
     [".cce-sash.cce-sash-active::before", "background:var(--vscode-sash-hoverBorder,var(--vscode-focusBorder));transition-delay:0s"],
     ["html.cce-resizing,html.cce-resizing *", "cursor:ew-resize !important;user-select:none !important"],
+    ...(newLook ? newLookPanelRules(P) : vsCodeLookRules(P)),
+  ];
+  let out = `\n/* cce-patch: sessions panel — ${newLook ? "the new look's card, docked" : "VS Code look"} + resize handle */`;
+  const skipped: string[] = [];
+  for (const [template, declarations] of rules) {
+    const missing = [...template.matchAll(/\{(\w+)\}/g)].map((m) => m[1]).filter((k) => !listClass(k));
+    if (missing.length > 0) { skipped.push(...missing); continue; }
+    out += `\n${template.replace(/\{(\w+)\}/g, (_m, k) => listClass(k)!)}{${declarations}}`;
+  }
+  console.log(
+    `  Added ${newLook ? "the new look's" : "VS Code"} panel look + resize handle CSS` +
+    (skipped.length ? ` (skipped rules for missing classes: ${[...new Set(skipped)].join(", ")})` : "")
+  );
+  return { patched: css + out, count: 1, skipped: [...new Set(skipped)] };
+}
+
+/** The default look's panel: a VS Code view. `P` is the panel's class; `{name}` a sessions-list class. */
+function vsCodeLookRules(P: string): [string, string][] {
+  const titleLine = "border-bottom:1px solid var(--app-primary-border-color,var(--vscode-panel-border))";
+  return [
     // Workbench font instead of the chat font.
     [`${P} .{root}`, "font-family:var(--vscode-font-family);font-size:var(--vscode-font-size,13px)"],
     // Local / Web: a workbench tab strip. The row mirrors the chat header's box
@@ -923,21 +948,36 @@ function patchSessionsPanelCss(css: string, jsCode: string): { patched: string; 
     // (`.groupHeader~.sessionItem`), which the row rule above would cancel in the panel.
     [`${P} .{groupHeader}~.{sessionItem}`, "padding-left:24px"],
   ];
-  let out = "\n/* cce-patch: sessions panel — VS Code look + resize handle */";
-  const skipped: string[] = [];
-  for (const [template, declarations] of rules) {
-    const missing = [...template.matchAll(/\{(\w+)\}/g)].map((m) => m[1]).filter((k) => !listClass(k));
-    if (missing.length > 0) { skipped.push(...missing); continue; }
-    out += `\n${template.replace(/\{(\w+)\}/g, (_m, k) => listClass(k)!)}{${declarations}}`;
-  }
-  console.log(
-    `  Added VS Code panel look + resize handle CSS` +
-    (skipped.length ? ` (skipped rules for missing classes: ${[...new Set(skipped)].join(", ")})` : "")
-  );
-  return { patched: css + out, count: 1, skipped: [...new Set(skipped)] };
 }
 
-// ── Webview CSS patches: the new look's sessions card back into the panel (newLook.css) ──
+/**
+ * The new look's panel: its card, docked. `P` is the panel's class; `{name}` a sessions-list class. The
+ * card's rules these answer, all on the new look's class names (merged into the list's at runtime):
+ *   [data-look=new] .dropdown_X .list_X{display:grid;grid-template:auto auto minmax(0,1fr)/auto minmax(0,1fr)}
+ *   @container (width<20.4em) [data-look=new] .dropdown_X .segmented_X,… .searchRow_X{grid-column:1/-1}   (0,3,0)
+ *   [data-look=new] .dropdown_X .content_X .sessionItem_X{padding-left:8px}                                (0,4,0)
+ *   [data-look=new] .sessionItem_X:not(.active_X) .sessionName_X{color:var(--app-ink-read)}                 (0,4,0)
+ * Two panel classes make (0,4,0), later in the file.
+ *
+ * The status dot stays on the left, before the name, as in the default look (the card puts its own at the
+ * row's end). It takes the gutter the Sessions view gives its dots (NEW_LOOK_DOT_RULES' margins, which
+ * with the row's 8px gap take no room), so the rows make room for the mark: `--mark + 14px` puts the
+ * dot's centre in the column of the group headers' chevrons (`8px + --mark/2`: the card centres them in
+ * a mark-wide slot) and every name where the group names start (`8px + --mark + 6px` gap), with a dot
+ * or without (a seen session has none).
+ */
+function newLookPanelRules(P: string): [string, string][] {
+  const P2 = P.repeat(2);
+  return [
+    [`${P2} .{root}>.{segmented},${P2} .{root}>.{searchRow}`, "grid-column:1/-1"],
+    // The search icon in line with the dots and chevrons, its text with the names, as in the narrow card.
+    [`${P2} .{root}>.{searchRow}`, "--indent:8px"],
+    [`${P2} .{content} .{sessionItem}`, "padding-left:calc(var(--mark,14px) + 14px)"],
+    [`[data-look=new] .cce-status-dot:is([data-status="done"],[data-status="waiting"])~.{sessionName}`, "color:var(--app-ink-strong)"],
+  ];
+}
+
+// ── Webview CSS patches: the new look's sessions card docked as the panel (newLook.css) ──
 // The new look (2.1.333+) styles the dropdown as a floating card, on classes of its own that are
 // merged into the dropdown's: `[data-look=new] .dropdown_X{margin-top:4px;border:…;
 // background-image:…;box-shadow:…;animation-name:appear_X;width:min(400px,…);right:8px!important}`
@@ -945,65 +985,48 @@ function patchSessionsPanelCss(css: string, jsCode: string): { patched: string; 
 // (`[data-look=new] .dropdown_X .content_X{max-height:calc(…)}`). Those outrank patchWebviewCss's
 // single-class panel rule: the `right` offset pushes the panel over the chat, the shadow and the
 // card width stay, dragging stops resizing it, and the list ends halfway down. These rules repeat
-// the panel's class (0,4,0), so they win without the new look's class names. Inside the panel,
-// patchSessionsPanelCss's look wins where it outranks the new look; some of the new look's own
-// rules still apply (its row gutter and active-row bar, 31px tabs, its search box).
-//
-// 2.1.339's new look gives the dropdown's rows, group headers and tabs rules that outrank that
-// look (one panel class):
-//   [data-look=new] .dropdown_X .content_X .sessionItem_X{padding-left:8px}                        (0,4,0)
-//   [data-look=new] .dropdown_X .groupHeader_X{height:max(26px,1em + 13px)}                         (0,3,0)
-//   [data-look=new] .dropdown_X .groupName_X{color:…;font-size:…;font-weight:500}                   (0,3,0)
-//   [data-look=new]:not(.vscode-high-contrast) .dropdown_X .tab_X.tabActive_X{box-shadow:inset 0 -1px …} (0,5,0)
-// Rows under a group header lost their indent, headers shrank to the card's, and an active tab got
-// an underline beside the panel's highlight (with Connection open, Local kept it: two tabs looked
-// selected). The rules after the card's restore the panel's look, each just above the rule it
-// answers (the new look merges its classes into the list module's at runtime, so the elements
-// carry both). What outranked the panel's look before still does: the name's colour on hover,
-// with its menu open, focused or as a drop target, and in high contrast the name's colour and the
-// active tab's underline. The name's colour rule is (0,3,0), after the card's rule of the same
-// weight, and `:where()` keeps the exceptions from adding to it.
+// the panel's class (0,4,0), so they win without the new look's class names. The panel sits on the
+// chat's own ground (`--app-primary-background`: the sidebar's or the editor's), set off by the new
+// look's hairline, the line between its tabs, search field and rows; inside it, the card's own look
+// stays (patchSessionsPanelCss only stacks its header and places the status dot).
+// The divider between the chat and the panel in the new look.
+const NEW_LOOK_PANEL_BORDER = "1px solid var(--app-hairline)";
+
 function patchNewLookPanelCss(css: string, jsCode: string): { patched: string; count: number; skipped: string[] } {
   const dropdown = jsCode.match(/dropdown:"(dropdown_\w+)"/)?.[1];
   const listModule = jsCode.match(/[\w$]+=\{[^}]*sessionItem:"sessionItem_\w+"[^}]*\}/)?.[0];
-  const listClass = (k: string) => listModule?.match(new RegExp(`\\b${k}:"(${k}_\\w+)"`))?.[1];
-  const content = listClass("content");
+  const content = listModule?.match(/\bcontent:"(content_\w+)"/)?.[1];
   if (!dropdown || !content) {
     console.log("  Could not find the panel or sessions list CSS classes");
     return { patched: css, count: 0, skipped: [] };
   }
   const P = `.${dropdown}`.repeat(4);
-  const P3 = `.${dropdown}`.repeat(3);
-  const P2 = `.${dropdown}`.repeat(2);
-  // [selector, declarations]; `{name}` is that sessions-list class. The weights are the selectors'.
-  const listRules: [string, string][] = [
-    [`${P3} .{groupHeader}~.{sessionItem}`, "padding-left:24px"], // (0,5,0) over the card's 8px (0,4,0)
-    [`${P3} .{groupHeader}`, "height:28px"], // (0,4,0) over (0,3,0)
-    [`${P3} .{groupName}`, "font-size:inherit;font-weight:400"], // (0,4,0) over (0,3,0)
-    [`:where(body:not(.vscode-high-contrast)) ${P2} .{groupName}:where(:not(.{dropTarget} *))`,
-      "color:var(--vscode-foreground)"], // (0,3,0), after the card's (0,3,0)
-    [`body:not(.vscode-high-contrast) ${P2} .{tab}.{tabActive}`, "box-shadow:none"], // (0,5,1) over (0,5,0)
-  ];
-  let rules =
+  const rules =
     "\n/* cce-patch: the new look's sessions card as the side panel */" +
-    `\n${P}{inset:auto !important;margin:0;border:0;border-left:${PANEL_BORDER};border-radius:0;` +
-    `background-image:none;box-shadow:none;animation:none;width:${PANEL_WIDTH}}` +
+    `\n${P}{inset:auto !important;margin:0;border:0;border-left:${NEW_LOOK_PANEL_BORDER};border-radius:0;` +
+    `background:var(--app-primary-background);background-image:none;box-shadow:none;animation:none;width:${PANEL_WIDTH}}` +
     `\n${P} .${content}{max-height:none}`;
-  const skipped: string[] = [];
-  for (const [template, declarations] of listRules) {
-    const missing = [...template.matchAll(/\{(\w+)\}/g)].map((m) => m[1]).filter((k) => !listClass(k));
-    if (missing.length > 0) { skipped.push(...missing); continue; }
-    rules += `\n${template.replace(/\{(\w+)\}/g, (_m, k) => listClass(k)!)}{${declarations}}`;
-  }
-  console.log(
-    "  Added the new look's panel overrides" +
-    (skipped.length ? ` (skipped rules for missing classes: ${[...new Set(skipped)].join(", ")})` : "")
-  );
-  return { patched: css + rules, count: 1, skipped: [...new Set(skipped)] };
+  console.log("  Docked the new look's sessions card as the panel");
+  return { patched: css + rules, count: 1, skipped: [] };
 }
 
 // ── Webview CSS patches: session status dots ──
-function patchStatusDotsCss(css: string): { patched: string; count: number } {
+// The new look (newLook.css) has dots of its own (`[data-status-dot]`, which ours hides), and ours take
+// their marks there: the chat font's dot size (`--dot`, on the card and the Session Manager view) in
+// the row's gutter, as the Session Manager view has it (the panel's rows make room for it:
+// patchSessionsPanelCss), three working dots while running, the waiting colour with its halo, the
+// unread colour (the spinner's) once done, and no dot once seen, as an idle session has none.
+const NEW_LOOK_DOT_RULES = [
+  "[data-look=new] .cce-status-dot{width:var(--dot,8px);height:var(--dot,8px);" +
+    "margin-inline:calc((var(--mark,14px) + var(--dot,8px))/-2 - 6px) calc((var(--mark,14px) - var(--dot,8px))/2 - 2px);transition:none}",
+  '[data-look=new] .cce-status-dot[data-status="running"]{background:var(--app-working-mark);mask:var(--app-working-dots-mask);border-radius:0;scale:1.5;animation:none}',
+  '[data-look=new] .cce-status-dot[data-status="waiting"]{background:var(--dot-waiting,var(--app-waiting-mark));' +
+    "box-shadow:0 0 0 2.5px color-mix(in srgb,var(--dot-waiting,var(--app-waiting-mark)) 35%,transparent);animation:none}",
+  '[data-look=new] .cce-status-dot[data-status="done"]{background:var(--app-spinner-foreground)}',
+  '[data-look=new] .cce-status-dot[data-status="seen"]{display:none}',
+];
+
+function patchStatusDotsCss(css: string, newLook = false): { patched: string; count: number } {
   let patched = css;
   let count = 0;
 
@@ -1026,11 +1049,12 @@ function patchStatusDotsCss(css: string): { patched: string; count: number } {
     // first child, so hide the upstream one after it — one dot, one legend.
     ".cce-status-dot~[data-status-dot]{display:none}",
     "@keyframes cce-pulse{0%,100%{opacity:1}50%{opacity:.4}}",
+    ...(newLook ? NEW_LOOK_DOT_RULES : []),
   ].join("\n");
 
   patched += dotStyles;
   count++;
-  console.log("  Added status dot CSS");
+  console.log(`  Added status dot CSS${newLook ? " (the new look's marks)" : ""}`);
 
   return { patched, count };
 }
@@ -1507,12 +1531,14 @@ function patchStylesheet(name: string, original: string, wvJsOriginal: string, r
     if (check) checks.push([`${check[0]} (${name})`, check[1](result)]);
   };
   const applied = (r: { patched: string; count: number; skipped: string[] }) => r.count > 0 && (!everyClass || r.skipped.length === 0);
+  // newLook.css is the new look's whole stylesheet (`<body data-look="new">`): our sections follow its design there.
+  const newLook = name === "newLook.css";
   step("sidebar", (c) => patchWebviewCss(c, wvJsOriginal), ["panel styled as a sidebar", (r) => r.missing.length === 0]);
-  if (name === "newLook.css") step("new look: sessions card → panel", (c) => patchNewLookPanelCss(c, wvJsOriginal), ["new look card → panel", applied]);
-  step("panel look + resize handle", (c) => patchSessionsPanelCss(c, wvJsOriginal), ["panel look", applied]);
-  step("status dots", patchStatusDotsCss);
+  if (newLook) step("new look: sessions card → panel", (c) => patchNewLookPanelCss(c, wvJsOriginal), ["new look card → panel", applied]);
+  step("panel look + resize handle", (c) => patchSessionsPanelCss(c, wvJsOriginal, newLook), ["panel look", applied]);
+  step("status dots", (c) => patchStatusDotsCss(c, newLook));
   step("selection chip", patchSelectionCss);
-  if (remote) step("Connection tab", (c) => patchConnectionCss(c, wvJsOriginal), ["Connection tab style", applied]);
+  if (remote) step("Connection tab", (c) => patchConnectionCss(c, wvJsOriginal, console.log, newLook), ["Connection tab style", applied]);
   return { patched: css, count, checks };
 }
 

@@ -524,32 +524,82 @@ const VIEW_RULES: [string, string][] = [
 ];
 
 /**
- * The Connection tab's CSS: the tab row's states on the sessions list's classes, and the view's own
- * rules. `skipped` names the list classes the tab row's rules need that the bundle lacks (all of
- * them when the module itself isn't found): their rules are left out.
+ * Claude Code's new look (newLook.css, `<body data-look="new">`) on top of the rules above: its tab
+ * underline, and the view in the new look's tokens, as its own forms and settings have them (sentence
+ * case section headings in the quiet ink, its buttons, fields, notices and status marks).
  */
-export function patchConnectionCss(css: string, jsCode: string, log: Log = console.log): Result & { skipped: string[] } {
+const NEW_LOOK_TAB_RULES: [string, string][] = [
+  // The card's active tab underline is (0,5,0): `[data-look=new]:not(.vscode-high-contrast) .dropdown_X .tab_X.tabActive_X`.
+  ["[data-look=new] .cce-conn-on>.{tab}.{tabActive}:not(.cce-conn-tab)", "box-shadow:none"],
+  ["[data-look=new] .cce-conn-on>.{tab}.{tabActive}:not(.cce-conn-tab):not(:hover)", "color:var(--app-quiet-foreground)"],
+];
+
+const NEW_LOOK_VIEW_RULES: [string, string][] = [
+  // The panel's own font (the chat's), as its rows have it.
+  ["[data-look=new] .cce-conn-view", "gap:18px;padding:10px 8px 20px;font-family:inherit;font-size:inherit;color:var(--app-primary-foreground)"],
+  ["[data-look=new] .cce-conn-title,[data-look=new] .cce-conn-strong", "color:var(--app-ink-strong)"],
+  ["[data-look=new] .cce-conn-intro,[data-look=new] .cce-conn-muted", "color:var(--app-quiet-foreground)"],
+  ["[data-look=new] .cce-conn-hint,[data-look=new] .cce-conn-note,[data-look=new] .cce-conn-label,[data-look=new] .cce-conn-device-meta",
+    "font-size:var(--app-font-size-secondary);color:var(--app-quiet-foreground)"],
+  ["[data-look=new] .cce-conn-heading", "font-size:var(--app-font-size-secondary);font-weight:600;letter-spacing:normal;text-transform:none;color:var(--app-quiet-foreground)"],
+  ["[data-look=new] .cce-conn-mono,[data-look=new] .cce-conn-code", "font-family:var(--app-monospace-font-family,monospace)"],
+  ["[data-look=new] .cce-conn-mono", "font-size:var(--app-font-size-secondary)"],
+  // The state dot: the sessions' dot size and marks, centred on the first line.
+  ["[data-look=new] .cce-conn-dot", "width:var(--dot,8px);height:var(--dot,8px);margin-top:calc(.725em - var(--dot,8px)/2);background:var(--app-quiet-foreground);opacity:.75"],
+  ['[data-look=new] .cce-conn-dot[data-state="ok"]', "background:var(--app-success-mark);opacity:1"],
+  ['[data-look=new] .cce-conn-dot[data-state="warn"]', "background:var(--app-warning-mark);opacity:1"],
+  ['[data-look=new] .cce-conn-dot[data-state="busy"]', "background:var(--app-working-mark);mask:var(--app-working-dots-mask);border-radius:0;scale:1.5;opacity:1"],
+  ['[data-look=new] .cce-conn-dot[data-state="error"]', "background:var(--app-error-mark);opacity:1"],
+  // Buttons: the new look's main and quiet buttons.
+  ["[data-look=new] .cce-conn-btn", "padding:3px 10px;border-color:var(--app-quiet-button-border);border-radius:var(--corner-radius-small);font-weight:400"],
+  ["[data-look=new] .cce-conn-primary", "border-color:var(--app-main-button-border);background:var(--app-main-button-fill);color:var(--app-main-button-text)"],
+  ["[data-look=new] .cce-conn-primary:hover:not(:disabled)", "background:var(--app-main-button-hover)"],
+  ["[data-look=new] .cce-conn-secondary", "background:var(--app-quiet-button-fill);color:var(--app-quiet-button-text)"],
+  ["[data-look=new] .cce-conn-secondary:hover:not(:disabled)", "background:var(--app-quiet-button-hover)"],
+  ["[data-look=new] .cce-conn-btn:disabled", "border-color:transparent;background:var(--app-disabled-fill);color:var(--app-disabled-text);opacity:1"],
+  ["[data-look=new] .cce-conn-link,[data-look=new] .cce-conn-link:hover", "color:var(--app-link-foreground)"],
+  ["[data-look=new] .cce-conn-view button:focus-visible", "outline:var(--app-focus-outline);outline-offset:1px"],
+  // The app address: the new look's field, sunk into the panel.
+  ["[data-look=new] .cce-conn-input", "height:auto;min-height:28px;padding:4px 10px;border-color:var(--app-control-border);border-radius:var(--corner-radius-medium);background:var(--app-well);color:var(--app-ink-strong)"],
+  [".vscode-light[data-look=new] .cce-conn-input", "background:transparent"],
+  ["[data-look=new] .cce-conn-input:focus", "border-color:var(--app-calm-ring);outline:var(--app-focus-outline);outline-offset:-1px"],
+  ["[data-look=new] .cce-conn-input::placeholder", "color:var(--app-quiet-foreground)"],
+  ["[data-look=new] .cce-conn-notice", "border-color:var(--app-error-border);border-radius:var(--corner-radius-medium);background:var(--app-error-fill)"],
+  ["[data-look=new] .cce-conn-warning", "border-color:var(--app-warning-border);border-radius:var(--corner-radius-medium);background:var(--app-warning-fill)"],
+  ["[data-look=new] .cce-conn-qr", "border-radius:var(--corner-radius-medium)"],
+  ["[data-look=new] .cce-conn-device", "border-top-color:var(--app-hairline)"],
+];
+
+/**
+ * The Connection tab's CSS: the tab row's states on the sessions list's classes, and the view's own
+ * rules; with `newLook` (newLook.css), the new look's on top. `skipped` names the list classes the tab
+ * row's rules need that the bundle lacks (all of them when the module itself isn't found): their rules
+ * are left out.
+ */
+export function patchConnectionCss(css: string, jsCode: string, log: Log = console.log, newLook = false): Result & { skipped: string[] } {
   // The sessions list's CSS module: {…,segmented:"segmented_X",tab:"tab_X",…}
   const listModule = jsCode.match(/[\w$]+=\{[^}]*segmented:"segmented_\w+"[^}]*\}/)?.[0];
   const listClass = (k: string) => listModule?.match(new RegExp(`\\b${k}:"(${k}_\\w+)"`))?.[1];
-  let out = "\n/* cce-patch: Connection tab (phone remote) */";
   const skipped: string[] = [];
-  if (!listModule) {
-    log("  Could not find the sessions list CSS classes: the tab row's Connection states are unstyled");
-    for (const [template] of TAB_RULES) skipped.push(...[...template.matchAll(/\{(\w+)\}/g)].map((m) => m[1]));
-  } else {
-    for (const [template, declarations] of TAB_RULES) {
+  /** The tab row's rules, minus those naming a class the bundle lacks (recorded in `skipped`). */
+  const tabRules = (rules: [string, string][]) => {
+    let text = "";
+    for (const [template, declarations] of rules) {
       const missing = [...template.matchAll(/\{(\w+)\}/g)].map((m) => m[1]).filter((k) => !listClass(k));
       if (missing.length > 0) {
         skipped.push(...missing);
         continue;
       }
-      out += `\n${template.replace(/\{(\w+)\}/g, (_m, k) => listClass(k)!)}{${declarations}}`;
+      text += `\n${template.replace(/\{(\w+)\}/g, (_m, k) => listClass(k)!)}{${declarations}}`;
     }
-    if (skipped.length > 0) log(`  Skipped tab row rules for missing classes: ${[...new Set(skipped)].join(", ")}`);
-  }
-  for (const [selector, declarations] of VIEW_RULES) out += `\n${selector}{${declarations}}`;
-  log("  Added Connection tab CSS");
+    return text;
+  };
+  const viewRules = (rules: [string, string][]) => rules.map(([selector, declarations]) => `\n${selector}{${declarations}}`).join("");
+  if (!listModule) log("  Could not find the sessions list CSS classes: the tab row's Connection states are unstyled");
+  let out = "\n/* cce-patch: Connection tab (phone remote) */" + tabRules(TAB_RULES) + viewRules(VIEW_RULES);
+  if (newLook) out += "\n/* cce-patch: Connection tab, the new look */" + tabRules(NEW_LOOK_TAB_RULES) + viewRules(NEW_LOOK_VIEW_RULES);
+  if (listModule && skipped.length > 0) log(`  Skipped tab row rules for missing classes: ${[...new Set(skipped)].join(", ")}`);
+  log(`  Added Connection tab CSS${newLook ? " (the new look's on top)" : ""}`);
   return { patched: css + out, count: 1, skipped: [...new Set(skipped)] };
 }
 

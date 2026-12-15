@@ -636,13 +636,49 @@ describe("patchConnectionCss", () => {
     for (const cls of ["cce-conn", "cce-conn-view", "cce-conn-primary", "cce-conn-qr", "cce-conn-input", "cce-conn-notice", "cce-conn-device"]) {
       expect(added).toContain(`.${cls}`);
     }
-    // Theme colours come from VS Code's tokens only.
+    // Theme colours come from VS Code's tokens only, and nothing of the new look's goes in.
     const vars = [...added.matchAll(/var\((--[\w-]+)/g)].map((m) => m[1]);
     expect(vars.length).toBeGreaterThan(10);
     expect(vars.filter((v) => !v.startsWith("--vscode-"))).toEqual([]);
     expect(added).not.toMatch(/#[0-9a-f]{3,8}\b|rgba?\(/i);
+    expect(added).not.toContain("[data-look=new]");
     // Balanced braces: every rule is closed.
     expect(added.split("{").length).toBe(added.split("}").length);
+  });
+
+  test("the new look (newLook.css): the default look's rules, then overrides on [data-look=new] in the new look's tokens", () => {
+    const { hash } = WEBVIEW_NAMES["327"];
+    const css = WEBVIEW_CSS(hash);
+    const { log } = logs();
+    const base = patchConnectionCss(css, WEBVIEW_327, log).patched;
+    const { patched, count, skipped } = patchConnectionCss(css, WEBVIEW_327, log, true);
+    expect(count).toBe(1);
+    expect(skipped).toEqual([]);
+    expect(patched.startsWith(base)).toBe(true);
+    const added = patched.slice(base.length);
+    // With Connection open, Local and Web drop the new look's underline too: the card's rule for it is (0,5,0).
+    expect(added).toContain(`[data-look=new] .cce-conn-on>.tab_${hash}.tabActive_${hash}:not(.cce-conn-tab){box-shadow:none}`);
+    for (const cls of ["cce-conn-view", "cce-conn-heading", "cce-conn-dot", "cce-conn-primary", "cce-conn-secondary", "cce-conn-input", "cce-conn-notice", "cce-conn-warning", "cce-conn-device"]) {
+      expect(added).toMatch(new RegExp(`\\[data-look=new\\] \\.${cls}\\b`));
+    }
+    // Every override is scoped to the new look and takes its colours from the new look's tokens.
+    const selectors = [...added.matchAll(/^([^{}\n/][^{}\n]*)\{[^{}]*\}$/gm)].map((m) => m[1]);
+    expect(selectors.length).toBeGreaterThan(20);
+    for (const selector of selectors) {
+      for (const part of selector.split(",")) expect(part.trim()).toMatch(/^(\.vscode-light)?\[data-look=new\] /);
+    }
+    const vars = [...added.matchAll(/var\((--[\w-]+)/g)].map((m) => m[1]);
+    expect(vars.filter((v) => v.startsWith("--vscode-"))).toEqual([]);
+    expect(vars).toContain("--app-main-button-fill");
+    expect(added).not.toMatch(/#[0-9a-f]{3,8}\b|rgba?\(/i);
+    expect(added.split("{").length).toBe(added.split("}").length);
+  });
+
+  test("the new look without the sessions list classes: the view's overrides still go in", () => {
+    const { log } = logs();
+    const { patched } = patchConnectionCss("", "var x={};", log, true);
+    expect(patched).toContain("[data-look=new] .cce-conn-view");
+    expect(patched).not.toContain("cce-conn-on>");
   });
 
   test("2.1.220 class names", () => {
