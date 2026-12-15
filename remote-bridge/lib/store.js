@@ -313,12 +313,16 @@ function peekState(file) {
 }
 
 /**
- * Calls `cb(state)` when the state file changes to JSON it did not hold before (polled with
- * `fs.watchFile` every `intervalMs`). A rewrite with the same JSON is no change. The state is
- * what loadState would return. A file that is missing, not a JSON object or without a usable
- * secret is skipped until a good one appears (when there was none as the watching began, the first
- * good one counts as a change), and the watcher never writes: loadState (or updateState) is what
- * repairs a file. The watcher does not keep the process alive.
+ * Calls `cb(state)` when the state file changes to JSON it did not hold before (read every
+ * `intervalMs`). A rewrite with the same JSON is no change. The state is what loadState would
+ * return. A file that is missing, not a JSON object or without a usable secret is skipped until a
+ * good one appears (when there was none as the watching began, the first good one counts as a
+ * change), and the watcher never writes: loadState (or updateState) is what repairs a file. The
+ * watcher does not keep the process alive.
+ *
+ * It reads the content itself rather than wait for `fs.watchFile`: that takes its first look at the
+ * file on its own time, and a write it finds there is no change to it. A window that started as
+ * another wrote (remote access turned on, the Claude in Chrome switch) missed that write.
  * @param {(state: State) => void} cb
  * @param {Env} [env]
  * @param {number} [intervalMs]
@@ -335,14 +339,14 @@ function watchState(cb, env = process.env, intervalMs = 2000) {
     }
   };
   let last = look()?.json ?? null;
-  const listener = () => {
+  const timer = setInterval(() => {
     const seen = look();
     if (seen === null || seen.json === last) return;
     last = seen.json;
     cb(seen.state);
-  };
-  fs.watchFile(file, { interval: intervalMs, persistent: false }, listener);
-  return () => fs.unwatchFile(file, listener);
+  }, intervalMs);
+  timer.unref();
+  return () => clearInterval(timer);
 }
 
 /**

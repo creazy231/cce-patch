@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -619,6 +619,27 @@ describe("watchState", () => {
     await sleep(100);
     fs.writeFileSync(t.file, JSON.stringify({ secret: initial.secret, enabled: true, later: 1 }));
     expect(await changes.next("the change")).toEqual({ version: 1, enabled: true, port: 47821, secret: initial.secret, appUrl: "", devices: [], later: 1 });
+  });
+
+  test("a change made the moment the watching begins is reported, even when fs.watchFile takes its first look later", async () => {
+    const t = tempHome();
+    loadState(t.env);
+    // fs.watchFile takes its first look at the file on its own time, and what it sees then is no change to it.
+    // On a busy Mac that look can come after another window's write; here it always does.
+    const watchFile = fs.watchFile;
+    const late = spyOn(fs, "watchFile").mockImplementation(((...args: any[]) => {
+      setTimeout(() => (watchFile as any)(...args), 2 * POLL_MS);
+    }) as any);
+    try {
+      const changes = queue<any>();
+      stops.push(watchState((state) => changes.push(state), t.env, POLL_MS));
+      updateState((s) => {
+        s.enabled = true;
+      }, t.env); // no wait for a first poll: another window turns remote access on as this one starts
+      expect((await changes.next("the change")).enabled).toBe(true);
+    } finally {
+      late.mockRestore();
+    }
   });
 
   test("a state file that appears after the watching began is reported", async () => {

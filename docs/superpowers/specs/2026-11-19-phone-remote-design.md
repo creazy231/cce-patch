@@ -429,8 +429,9 @@ Live stream (not buffered): for watched sessions, `stream_event` with
   `{version:1, enabled:false, port:47821, secret, appUrl:"", devices:[{id, name,
   tokenHash, origin, createdAt, lastSeenAt}]}`. `secret` (32 random bytes, hex) is
   the key with which the windows prove themselves to each other; it never leaves
-  the file. Writes are atomic (tmp + rename). Every window polls the file every 2 s
-  (`fs.watchFile`) for `enabled`/`port`.
+  the file. Writes are atomic (tmp + rename). Every window reads the file every 2 s
+  for `enabled`/`port` (the content itself: `fs.watchFile` takes its first look on
+  its own time and misses a write made before it, as a window starts).
 - Enabled → try `listen(port, "127.0.0.1")`. Success = hub. `EADDRINUSE` = connect
   as a peer. Peer link lost = wait 300–1500 ms (random), then try again: hub first,
   else peer. Disabled = close everything.
