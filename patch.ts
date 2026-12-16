@@ -1131,6 +1131,8 @@ function patchSelectionOptIn(code: string): { patched: string; count: number } {
   // 2.1.337 compares the selection as it was when send was pressed (a send can wait for the session),
   // read just before into a local:
   //   let u,p=r?.atPress?r.atPress.selection:this.selection.value;if(INCLUDE&&(!SAME(this.lastSentSelection,p)||this.canTakeBack(this.queuedWith.selection)))
+  // 2.1.348 takes it from `this.attachedSelection` there: the same selection, or nothing while its
+  // lines are set aside (text selected in a read-only document of Claude Code's in front of the file).
   // Only these exact conditions: the opt-in goes in front of the whole rest, so the rest must be one
   // operand of `&&` (an `a||b` without its parentheses would let `b` attach the selection anyway).
   // send() is the one place a selection goes into a prompt: an early prompt (sendAtFirstAnswer)
@@ -1144,7 +1146,7 @@ function patchSelectionOptIn(code: string): { patched: string; count: number } {
   const sends = [...code.matchAll(sendRe)].filter((m) => {
     const value = m[3] ?? m[4];
     if (value === "this.selection.value") return true;
-    return new RegExp(`(?<![\\w$.])${escRe(value)}=([\\w$]+)\\?\\.atPress\\?\\1\\.atPress\\.selection:this\\.selection\\.value;$`)
+    return new RegExp(`(?<![\\w$.])${escRe(value)}=([\\w$]+)\\?\\.atPress\\?\\1\\.atPress\\.selection:this\\.(?:selection\\.value|attachedSelection);$`)
       .test(code.substring(Math.max(0, m.index! - 200), m.index!));
   });
   const send = sends.length === 1 ? sends[0] : undefined;
