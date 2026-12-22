@@ -45,7 +45,9 @@ The default look:
 
 ### Include Selection Default Off
 
-The "Include Selection" toggle in the chat input defaults to **off** instead of on, preventing accidental context injection.
+The open file and the lines you selected are **not** sent along unless you ask for it, per session: a dimmed chip in the input footer shows what could go along, a click attaches it, and its × takes it back. Older versions of the extension (before 2.1.280) have an "Include Selection" toggle there instead, which then defaults to **off**.
+
+Since extension 2.1.354 this covers voice calls too: without the patch, a call is told your selection ahead of what you say next.
 
 ### Drafts Kept Per Session
 
