@@ -114,6 +114,20 @@ describe("the new look (newLook.css)", () => {
     expect(oldLook).not.toContain("--app-working-mark");
   });
 
+  test("the note under the archived sessions (2.1.354+) starts where the names do; a version without it passes too", () => {
+    const { newLook: without, checks: before } = patched();
+    expect(without).not.toContain("retentionNote");
+    expect(before.get("panel look (newLook.css)")).toBe(true);
+    writeFileSync(join(dir, "webview", "index.js"), modules().replace("var L={", 'var L={retentionNote:"retentionNote_q1",'));
+    rmSync(join(dir, "webview", "index.js.bak"), { force: true });
+    const { newLook, oldLook, checks } = patched();
+    const paddingLeft = (selector: string) => rules(newLook).find(([own]) => own === selector)?.[1];
+    expect(paddingLeft(".dropdown_q1.dropdown_q1 .retentionNote_q1")).toBe("padding-left:calc(var(--mark,14px) + 14px)");
+    expect(paddingLeft(".dropdown_q1.dropdown_q1 .retentionNote_q1")).toBe(paddingLeft(".dropdown_q1.dropdown_q1 .content_q1 .sessionItem_q1")!);
+    expect(oldLook).not.toContain("retentionNote"); // upstream indents it there already
+    expect(checks.get("panel look (newLook.css)")).toBe(true);
+  });
+
   test("the resize handle is styled in both looks", () => {
     const { newLook, oldLook } = patched();
     for (const css of [newLook, oldLook]) {

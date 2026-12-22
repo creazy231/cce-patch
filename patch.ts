@@ -323,6 +323,33 @@ function patchWebviewJs(code: string): { patched: string; count: number; outside
     }
   }
 
+  // Step 3e (2.1.354+, editor tabs): leaving the tab notes the text field that had the focus (any but
+  // the message input), and window.focus(), which VS Code calls on the way back, gives it back:
+  //   e.addEventListener("focusout",({target:a})=>{if(n=a instanceof HTMLElement&&!a.matches('[aria-label="Message input"]')&&a.matches(':read-write, …')?a:void 0,…
+  //   e.focus=()=>{if(r(),t()&&e.document.activeElement===e.document.body)n?.focus({preventScroll:!0})}
+  // Upstream's dropdown is closed by then; the panel's search field is always there, so coming back would
+  // land in it instead of the message box. The panel's fields aren't noted (the chat's still are). A
+  // window.focus() that gives the focus to a field noted in any other way fails the check.
+  let noted = 0;
+  patched = patched.replace(
+    new RegExp(`(?<![\\w$.])(${ID})=(${ID}) instanceof HTMLElement&&(?=!\\2\\.matches\\((["'\`])\\[aria-label="Message input"\\]\\3\\)&&\\2\\.matches\\()`, "g"),
+    (_m, field: string, target: string) => {
+      noted++;
+      return `${field}=${target} instanceof HTMLElement&&!${target}.closest(".${dropdownClass}")&&`;
+    },
+  );
+  count += noted;
+  if (noted > 0) console.log(`  Coming back to an editor tab no longer puts the focus in the panel`);
+  const givesFocus = [...patched.matchAll(new RegExp(`(?<![\\w$])${ID}\\.focus=\\(\\)=>\\{`, "g"))].filter((m) => {
+    const open = m.index! + m[0].length - 1;
+    const close = findClose(patched, open, 4000);
+    return patched.slice(open, close > 0 ? close : open + 400).includes(".focus(");
+  }).length;
+  if (givesFocus > noted) {
+    windowFocus = false;
+    console.log(`  window.focus() gives the focus to a field in a shape this patch doesn't know`);
+  }
+
   // Step 4: Replace the overlay div (click-outside backdrop) with the resize handle.
   // The overlay sits exactly between the chat column and the panel in #root's flex
   // row, so its slot is where the drag handle belongs (behaviour: RESIZE_SCRIPT,
@@ -883,7 +910,8 @@ function patchSessionsPanelCss(css: string, jsCode: string, newLook = false): { 
   }
   const listClass = (k: string) => listModule.match(new RegExp(`\\b${k}:"(${k}_\\w+)"`))?.[1];
   const P = `.${dropdown}`;
-  // [selector, declarations]; `{name}` is that sessions-list class.
+  // [selector, declarations]; `{name}` is that sessions-list class, `{name?}` one that came after
+  // EVERY_CLASS_SINCE: without it the rule is left out, and nothing counts as skipped.
   const rules: [string, string][] = [
     // Resize handle: a VS Code sash — 4px grab area over the divider, the theme's
     // highlight after a short hover (as in VS Code) and while dragging.
@@ -897,9 +925,9 @@ function patchSessionsPanelCss(css: string, jsCode: string, newLook = false): { 
   let out = `\n/* cce-patch: sessions panel — ${newLook ? "the new look's card, docked" : "VS Code look"} + resize handle */`;
   const skipped: string[] = [];
   for (const [template, declarations] of rules) {
-    const missing = [...template.matchAll(/\{(\w+)\}/g)].map((m) => m[1]).filter((k) => !listClass(k));
-    if (missing.length > 0) { skipped.push(...missing); continue; }
-    out += `\n${template.replace(/\{(\w+)\}/g, (_m, k) => listClass(k)!)}{${declarations}}`;
+    const missing = [...template.matchAll(/\{(\w+)(\??)\}/g)].filter((m) => !listClass(m[1]));
+    if (missing.length > 0) { skipped.push(...missing.filter((m) => m[2] === "").map((m) => m[1])); continue; }
+    out += `\n${template.replace(/\{(\w+)\??\}/g, (_m, k) => listClass(k)!)}{${declarations}}`;
   }
   console.log(
     `  Added ${newLook ? "the new look's" : "VS Code"} panel look + resize handle CSS` +
@@ -975,6 +1003,8 @@ function newLookPanelRules(P: string): [string, string][] {
     // The search icon in line with the dots and chevrons, its text with the names, as in the narrow card.
     [`${P2} .{root}>.{searchRow}`, "--indent:8px"],
     [`${P2} .{content} .{sessionItem}`, "padding-left:calc(var(--mark,14px) + 14px)"],
+    // 2.1.354+: the note under the archived sessions (when Claude Code deletes them) starts with the names.
+    [`${P2} .{retentionNote?}`, "padding-left:calc(var(--mark,14px) + 14px)"],
     [`[data-look=new] .cce-status-dot:is([data-status="done"],[data-status="waiting"])~.{sessionName}`, "color:var(--app-ink-strong)"],
   ];
 }
@@ -1825,6 +1855,7 @@ export function patchOne(extDir: string, label: string, revert: boolean, remote:
     ["clicks outside the panel left alone", sidebarResult.outsideClicks],
     // 2.1.347+ (new look): while open, the dropdown moves the focus into its search field whenever
     // the window gets it with nothing focused. Left in, every return to the window would land there.
+    // 2.1.354+ (editor tabs): the way back into the tab gives the focus to the field that had it.
     ["window focus not pulled into the panel", sidebarResult.windowFocus],
     ["status dot injected", wvJsCode.includes("cce-status-dot")],
     ["current file/selection not attached by default", selResult.count > 0],
