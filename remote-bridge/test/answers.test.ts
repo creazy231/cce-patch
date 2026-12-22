@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { DENY, DENY_WITH_REASON, KEEP_PLANNING, buildAnswer, classifyPending } from "../lib/answers.js";
+import { DENY, DENY_AGENT, DENY_WITH_REASON, KEEP_PLANNING, buildAnswer, classifyPending } from "../lib/answers.js";
 
 const NOW = 1763550000000;
 
@@ -175,6 +175,40 @@ describe("classifyPending: tools", () => {
 
   test("missing inputs are an empty object", () => {
     expect(classifyPending(toolRequest("Bash", undefined), NOW)!.input).toStrictEqual({});
+  });
+});
+
+// The sandbox asks through a tool of its own, whose input says what for. VS Code words it by that (after 2.1.348), or
+// takes the CLI's own words (`sandboxWords`, 2.1.353+).
+describe("classifyPending: what the sandbox asks", () => {
+  const sandbox = (inputs: Record<string, unknown>, request: Record<string, unknown> = {}) =>
+    classifyPending(toolRequest("SandboxNetworkAccess", inputs, request), NOW)!;
+
+  test("the question by what the input holds, as VS Code asks it", () => {
+    expect(sandbox({ command: "npm publish" }).reason).toBe("Run this command outside the sandbox?");
+    expect(sandbox({ request: "POST https://api.example.com/items" }).reason).toBe("Allow this request?");
+    expect(sandbox({ socket: "/var/run/example.sock" }).reason).toBe("Allow Claude to use this socket?");
+    expect(sandbox({ file: "/etc/example.conf" }).reason).toBe("Allow Claude to use this path?");
+    expect(sandbox({ domain: "example.com" }).reason).toBe("Allow network connection to this host?");
+    expect(sandbox({ host: "example.com" }).reason).toBe("Allow network connection to this host?");
+  });
+
+  test("the CLI's own words win, with their detail", () => {
+    const inputs = { command: "npm publish" };
+    expect(sandbox(inputs, { sandboxWords: { question: "Publish outside the sandbox?", detail: "npm publish" } }).reason).toBe("Publish outside the sandbox? npm publish");
+    expect(sandbox(inputs, { sandboxWords: { question: "Publish outside the sandbox?" } }).reason).toBe("Publish outside the sandbox?");
+    for (const sandboxWords of [undefined, null, {}, { question: "" }, { question: 7, detail: "npm publish" }, "words"]) {
+      expect(sandbox(inputs, { sandboxWords }).reason).toBe("Run this command outside the sandbox?");
+    }
+  });
+
+  test("a safety check's reason stays, after the question", () => {
+    expect(sandbox({ command: "npm publish" }, { reason: "This publishes a package." }).reason).toBe("Run this command outside the sandbox? This publishes a package.");
+  });
+
+  test("it stays a tool with its input, and another tool's words are not taken for a question", () => {
+    expect(sandbox({ command: "npm publish" })).toMatchObject({ kind: "tool", toolName: "SandboxNetworkAccess", input: { command: "npm publish" } });
+    expect(classifyPending(toolRequest("Bash", BASH_INPUT, { sandboxWords: { question: "Run it?" } }), NOW)!.reason).toBeUndefined();
   });
 });
 
@@ -518,6 +552,35 @@ describe("buildAnswer: plans", () => {
   test("tool, question and dialog choices on a plan throw", () => {
     for (const choice of [{ kind: "allow" }, { kind: "allowAlways" }, { kind: "deny" }, { kind: "answers", answers: {} }, { kind: "cancel" }]) {
       expect(() => buildAnswer(planPending(), choice as any)).toThrow("invalid_choice");
+    }
+  });
+});
+
+// After 2.1.348, a plain No to a subagent's prompt refuses that call alone. The turn goes on.
+describe("buildAnswer: a subagent's prompt", () => {
+  const asked = (toolName: string, inputs: unknown, agentId?: unknown) => classifyPending(toolRequest(toolName, inputs, { agentId }), NOW)!;
+
+  test("a plain No refuses the call and doesn't stop the turn", () => {
+    expect(DENY_AGENT).toBe(
+      "Permission for this tool use was denied. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). The user declined it.",
+    );
+    expect(buildAnswer(asked("Bash", BASH_INPUT, "agent-1"), { kind: "deny" })).toStrictEqual({ response: denyResult(DENY_AGENT, false) });
+    expect(buildAnswer(asked("AskUserQuestion", { questions: QUESTIONS }, "agent-1"), { kind: "deny" })).toStrictEqual({ response: denyResult(DENY_AGENT, false) });
+  });
+
+  test("a No with words is the same as for the session itself", () => {
+    expect(buildAnswer(asked("Bash", BASH_INPUT, "agent-1"), { kind: "deny", reason: "use pnpm" })).toStrictEqual({ response: denyResult(DENY_WITH_REASON + "use pnpm", false) });
+  });
+
+  test("a plan keeps its own words, and doesn't stop the turn either", () => {
+    expect(buildAnswer(asked("ExitPlanMode", { plan: "1. Do it" }, "agent-1"), { kind: "keepPlanning" })).toStrictEqual({ response: denyResult(KEEP_PLANNING, false) });
+  });
+
+  test("the session's own prompt still stops the turn", () => {
+    for (const agentId of [undefined, null, "", 7]) {
+      const pending = asked("Bash", BASH_INPUT, agentId);
+      expect(pending).not.toHaveProperty("agentId");
+      expect(buildAnswer(pending, { kind: "deny" })).toStrictEqual({ response: denyResult(DENY, true) });
     }
   });
 });

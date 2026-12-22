@@ -14,9 +14,21 @@ const DENY = "The user doesn't want to proceed with this tool use. The tool use 
 // Ends in a space; the reason follows.
 const DENY_WITH_REASON = "The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). The user provided the following reason for the rejection: ";
 const KEEP_PLANNING = 'User chose to stay in plan mode and continue planning';
+// A "no" without words to a subagent's prompt (after 2.1.348): it refuses that call, and the turn goes on.
+const DENY_AGENT = 'Permission for this tool use was denied. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). The user declined it.';
 
 const ASK_USER_QUESTION = 'AskUserQuestion';
 const EXIT_PLAN_MODE = 'ExitPlanMode';
+// What the sandbox asks through a tool of its own, by the field of its input that says what for (after 2.1.348; before,
+// only a host). VS Code's words, in its order.
+const SANDBOX_ACCESS = 'SandboxNetworkAccess';
+const SANDBOX_QUESTIONS = [
+  ['command', 'Run this command outside the sandbox?'],
+  ['request', 'Allow this request?'],
+  ['socket', 'Allow Claude to use this socket?'],
+  ['file', 'Allow Claude to use this path?'],
+];
+const SANDBOX_HOST_QUESTION = 'Allow network connection to this host?';
 // 2.1.340: a line Claude offers for the user's claude.ai preferences. The webview holds it as a card beside the
 // message box (`holdAcornLine`), outside the prompts it shows, and the session waits on nothing.
 const PREFERENCE_CARD = 'acorn_line';
@@ -29,7 +41,7 @@ const ALWAYS_LABEL_EDITS = 'Yes, allow all edits this session';
  * an approved prompt sends it back as `updatedInput`, so it must not be shortened.
  * @typedef {{ requestId: string, kind: 'tool' | 'question' | 'plan' | 'dialog', toolName: string,
  *   input: Record<string, any>, suggestions: any[], canAlwaysAllow: boolean, alwaysLabel?: string,
- *   reason?: string, createdAt: number, dialogKind?: string }} Pending
+ *   reason?: string, createdAt: number, dialogKind?: string, agentId?: string }} Pending  agentId: the subagent that asks
  */
 /**
  * What the phone chooses (`answer.choice` of the protocol).
@@ -72,6 +84,21 @@ function reasonOf(request) {
   return [request.reason, request.toolWarning, request.hookReason].find(isText);
 }
 
+/**
+ * What a sandbox prompt asks, as VS Code words it: the CLI's own words (2.1.353+), else by its input. Its tool name
+ * alone would not say that a "yes" runs a command outside the sandbox. Undefined for any other tool.
+ * @param {Record<string, any>} request
+ * @returns {string | undefined}
+ */
+function sandboxQuestionOf(request) {
+  if (request.toolName !== SANDBOX_ACCESS) return undefined;
+  const { question, detail } = asObject(request.sandboxWords);
+  if (isText(question)) return isText(detail) ? `${question} ${detail}` : question;
+  const inputs = asObject(request.inputs);
+  const known = SANDBOX_QUESTIONS.find(([field]) => inputs[field] !== undefined);
+  return known ? known[1] : SANDBOX_HOST_QUESTION;
+}
+
 /** The label of the "always" button: edits for the session when that is all the suggestion does. @param {any[]} suggestions */
 function alwaysLabelOf(suggestions) {
   const only = suggestions.length === 1 ? suggestions[0] : undefined;
@@ -93,7 +120,7 @@ function alwaysLabelOf(suggestions) {
 function classifyPending(requestMsg, now = Date.now()) {
   if (!isRecord(requestMsg) || !isText(requestMsg.requestId) || !isRecord(requestMsg.request)) return null;
   const { requestId, request } = requestMsg;
-  const reason = reasonOf(request);
+  const reason = [sandboxQuestionOf(request), reasonOf(request)].filter(isText).join(' ');
 
   /** @type {Pending} */
   let pending;
@@ -118,8 +145,9 @@ function classifyPending(requestMsg, now = Date.now()) {
     const canAlwaysAllow = kind === 'tool' && suggestions.length > 0 && !request.suppressAlwaysAllowRule && request.plugin === undefined;
     pending = { requestId, kind, toolName: request.toolName, input: asObject(request.inputs), suggestions, canAlwaysAllow, createdAt: now };
     if (canAlwaysAllow) pending.alwaysLabel = alwaysLabelOf(suggestions);
+    if (isText(request.agentId)) pending.agentId = request.agentId;
   }
-  if (reason !== undefined) pending.reason = reason;
+  if (reason !== '') pending.reason = reason;
   return pending;
 }
 
@@ -149,15 +177,17 @@ function allow(updatedInput, updatedPermissions) {
 
 /**
  * A "no": with the user's words it carries them and does not interrupt the turn, without it the
- * plain text does, and the turn stops.
+ * plain text does, and the turn stops; only a subagent's call is refused alone.
+ * @param {Pending} pending
  * @param {string} reason  what the user typed, trimmed
- * @param {string} plain  the text for a "no" without a reason
  * @returns {Answer['response']}
  */
-function deny(reason, plain) {
+function deny(pending, reason) {
+  const fromAgent = isText(pending.agentId);
+  const plain = pending.kind === 'plan' ? KEEP_PLANNING : fromAgent ? DENY_AGENT : DENY;
   const result = reason
     ? { behavior: 'deny', message: DENY_WITH_REASON + reason, interrupt: false }
-    : { behavior: 'deny', message: plain, interrupt: true };
+    : { behavior: 'deny', message: plain, interrupt: !fromAgent };
   return { type: 'tool_permission_response', result };
 }
 
@@ -177,14 +207,14 @@ function answerTool(pending, input, choice) {
       return answer;
     }
     case 'deny':
-      return { response: deny(typedText(choice.reason), DENY) };
+      return { response: deny(pending, typedText(choice.reason)) };
     default:
       throw invalidChoice();
   }
 }
 
-/** @param {Record<string, any>} input @param {Record<string, any>} choice @returns {Answer} */
-function answerQuestion(input, choice) {
+/** @param {Pending} pending @param {Record<string, any>} input @param {Record<string, any>} choice @returns {Answer} */
+function answerQuestion(pending, input, choice) {
   switch (choice.kind) {
     case 'answers': {
       const questions = input.questions;
@@ -200,21 +230,21 @@ function answerQuestion(input, choice) {
       return { response: allow({ questions, answers: Object.fromEntries(entries) }, []) };
     }
     case 'deny':
-      return { response: deny(typedText(choice.reason), DENY) };
+      return { response: deny(pending, typedText(choice.reason)) };
     default:
       throw invalidChoice();
   }
 }
 
-/** @param {Record<string, any>} input @param {Record<string, any>} choice @param {boolean} autoMode @returns {Answer} */
-function answerPlan(input, choice, autoMode) {
+/** @param {Pending} pending @param {Record<string, any>} input @param {Record<string, any>} choice @param {boolean} autoMode @returns {Answer} */
+function answerPlan(pending, input, choice, autoMode) {
   switch (choice.kind) {
     case 'approveAuto':
       return { response: allow(input, []), mode: autoMode ? 'auto' : 'acceptEdits' };
     case 'approveManual':
       return { response: allow(input, [{ type: 'setMode', mode: 'default', destination: 'session' }]), mode: 'default' };
     case 'keepPlanning':
-      return { response: deny(typedText(choice.feedback), KEEP_PLANNING) };
+      return { response: deny(pending, typedText(choice.feedback)) };
     default:
       throw invalidChoice();
   }
@@ -243,9 +273,9 @@ function buildAnswer(pending, choice, options) {
     case 'tool':
       return answerTool(pending, input, choice);
     case 'question':
-      return answerQuestion(input, choice);
+      return answerQuestion(pending, input, choice);
     case 'plan':
-      return answerPlan(input, choice, Boolean(options && options.autoMode));
+      return answerPlan(pending, input, choice, Boolean(options && options.autoMode));
     case 'dialog':
       return answerDialog(choice);
     default:
@@ -253,4 +283,4 @@ function buildAnswer(pending, choice, options) {
   }
 }
 
-module.exports = { DENY, DENY_WITH_REASON, KEEP_PLANNING, classifyPending, buildAnswer };
+module.exports = { DENY, DENY_AGENT, DENY_WITH_REASON, KEEP_PLANNING, classifyPending, buildAnswer };
