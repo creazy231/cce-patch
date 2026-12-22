@@ -597,7 +597,8 @@ welcome) is shown while the app keeps retrying; a code the app doesn't know show
 frame's `message`. After a `timeout` or a connection that closed first, nobody knows
 whether a request was carried out, so the app says "not confirmed", never "not sent".
 `Pending = {requestId, kind:"tool"|"question"|"plan"|"dialog", toolName, input,
-suggestions?, canAlwaysAllow, alwaysLabel?, reason?, createdAt, dialogKind?}`.
+suggestions?, canAlwaysAllow, alwaysLabel?, reason?, createdAt, dialogKind?, agentId?}`
+(`agentId`: the subagent that asks; a plain No then refuses that call alone).
 `kind` is set by the bridge: `AskUserQuestion` → question, `ExitPlanMode` → plan,
 other tools → tool, `user_dialog_request` → dialog (shown as "answer in VS Code",
 with Cancel). One dialog kind is no prompt: 2.1.340's preference card (`acorn_line`, a
