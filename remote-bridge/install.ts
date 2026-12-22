@@ -30,14 +30,14 @@ export const CONNECTION_RUNTIME = readFileSync(join(HERE, "webview-runtime.js"),
 type Log = (line: string) => void;
 type Result = { patched: string; count: number };
 /** [position, length to replace, text to put there] */
-type Edit = [at: number, length: number, insert: string];
+export type Edit = [at: number, length: number, insert: string];
 
 // Captured minified identifiers may contain `$`, which a RegExp would read as an anchor.
 function escRe(v: string): string {
   return v.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-function applyEdits(code: string, edits: Edit[]): string {
+export function applyEdits(code: string, edits: Edit[]): string {
   let out = code;
   for (const [at, length, insert] of [...edits].sort((a, b) => b[0] - a[0])) {
     out = out.slice(0, at) + insert + out.slice(at + length);

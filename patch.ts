@@ -28,7 +28,9 @@ import { basename, join } from "path";
 import { homedir } from "os";
 import { installCommitButton } from "./claude-commit/install.ts";
 import {
+  type Edit,
   REMOTE_DIR,
+  applyEdits,
   findClose,
   installRemoteBridge,
   patchConnectionCss,
@@ -1117,41 +1119,116 @@ function patchIncludeSelectionDefault(code: string): { patched: string; count: n
 // dismisses it, and any new selection or file switch brings it straight back.
 // Rebuild the old per-session opt-in on top of that model:
 //   • session.cceSelOn signal, off for every new session
-//   • send() only attaches the selection while it's on
+//   • the selection's text is only written for Claude while it's on: into a prompt
+//     (send()) and, since 2.1.354, for a voice call
 //   • the chip's × turns it off again, instead of hiding the chip
 //   • while off, the footer shows the chip dimmed (the old inactive look);
 //     clicking it attaches
-function patchSelectionOptIn(code: string): { patched: string; count: number } {
-  // Locate every anchor before changing anything: gating send() without the chip
-  // change would leave no way to attach a selection at all.
-  const fieldRe = /selection=([\w$]+)\(void 0\);dismissedSelection;/;
-  // send() attaches the selection when `if(INCLUDE&&!SAME(this.lastSentSelection,this.selection.value))`;
-  // 2.1.334 also re-attaches one whose queued prompt was taken back:
-  //   if(INCLUDE&&(!SAME(this.lastSentSelection,this.selection.value)||this.canTakeBack(this.queuedWith.selection)))
-  // 2.1.337 compares the selection as it was when send was pressed (a send can wait for the session),
-  // read just before into a local:
-  //   let u,p=r?.atPress?r.atPress.selection:this.selection.value;if(INCLUDE&&(!SAME(this.lastSentSelection,p)||this.canTakeBack(this.queuedWith.selection)))
-  // 2.1.348 takes it from `this.attachedSelection` there: the same selection, or nothing while its
-  // lines are set aside (text selected in a read-only document of Claude Code's in front of the file).
-  // Only these exact conditions: the opt-in goes in front of the whole rest, so the rest must be one
-  // operand of `&&` (an `a||b` without its parentheses would let `b` attach the selection anyway).
-  // send() is the one place a selection goes into a prompt: an early prompt (sendAtFirstAnswer)
-  // passes its own through send(), and a held command (holdCommand) sends with INCLUDE false.
-  const sendRe = /if\(([\w$]+)&&(?=!([\w$]+)\(this\.lastSentSelection,(this\.selection\.value|[\w$]+)\)\)|\(![\w$]+\(this\.lastSentSelection,(this\.selection\.value|[\w$]+)\)\|\|this\.canTakeBack\(this\.queuedWith\.selection\)\)\))/g;
-  const dismissRe = /dismissSelection\(\)\{([^}]*)\}/;
-  // function CHIP({currentSelection:S,onRemove:R}){let L=LABEL(S);return JSXS("span",{className:CSS.selectionChip,…
-  const chipRe = /function ([\w$]+)\(\{currentSelection:([\w$]+),onRemove:[\w$]+\}\)\{let [\w$]+=([\w$]+)\(\2\);return ([\w$]+)\("span",\{className:([\w$]+)\.selectionChip/;
-  const field = code.match(fieldRe);
-  // A compared local must be the selection at the press, declared right before the `if`.
-  const sends = [...code.matchAll(sendRe)].filter((m) => {
-    const value = m[3] ?? m[4];
-    if (value === "this.selection.value") return true;
-    return new RegExp(`(?<![\\w$.])${escRe(value)}=([\\w$]+)\\?\\.atPress\\?\\1\\.atPress\\.selection:this\\.(?:selection\\.value|attachedSelection);$`)
-      .test(code.substring(Math.max(0, m.index! - 200), m.index!));
+/** The opt-in, as the session's own code reads it. */
+const SELECTION_ON = "this.cceSelOn?.value===!0";
+
+// send() puts the selection into the prompt in one statement, which also notes what went along:
+//   2.1.280  if(INCLUDE&&!SAME(this.lastSentSelection,this.selection.value))P=this.selection.value,this.lastSentSelection=P;
+//   2.1.334  if(INCLUDE&&(!SAME(this.lastSentSelection,this.selection.value)||this.canTakeBack(this.queuedWith.selection)))…
+//   later    compares a local instead: the selection when send was pressed (2.1.337), which comes from
+//            this.attachedSelection (2.1.348), then this.sendableSelection (2.1.352)
+// The opt-in goes in front of the whole rest of the condition, bracket-matched and in parentheses of
+// its own: what it compares makes no difference, while it's off nothing in there runs. Returns where
+// the rest starts and ends, and the end of the block the statement is in.
+function selectionGate(code: string): { rest: number; close: number; blockEnd: number } | undefined {
+  const gates = [...code.matchAll(/(?<![\w$.])if\([\w$]+&&(?=[^;{}]*\(this\.lastSentSelection,)/g)].flatMap((m) => {
+    const close = findClose(code, m.index! + 2);
+    if (close < 0) return [];
+    const end = code[close + 1] === "{" ? findClose(code, close + 1) : code.indexOf(";", close);
+    if (!code.slice(close + 1, end + 1).includes("this.lastSentSelection=")) return [];
+    return [{ rest: m.index! + m[0].length, close, blockEnd: scanToClose(code, end + 1, 60000) }];
   });
-  const send = sends.length === 1 ? sends[0] : undefined;
-  const dismiss = code.match(dismissRe);
-  const chip = code.match(chipRe);
+  return gates.length === 1 ? gates[0] : undefined;
+}
+
+/** The innermost `function NAME(…){…}` around `at`: its name, the `(` of its parameters and its end. */
+function functionAround(code: string, at: number): { name: string; params: number; end: number } | undefined {
+  const from = Math.max(0, at - 60000);
+  for (const m of [...code.substring(from, at).matchAll(/function ([\w$]+)\(/g)].reverse()) {
+    const params = from + m.index! + m[0].length - 1;
+    const body = findClose(code, params) + 1;
+    if (body < 1 || body > at || code[body] !== "{") continue;
+    const end = findClose(code, body, 200000);
+    if (end > at) return { name: m[1], params, end };
+  }
+  return undefined;
+}
+
+/** Where argument (or parameter) number `index` of the list that opens at `open` starts and ends. */
+function listItem(code: string, open: number, index: number): [from: number, to: number] | undefined {
+  for (let from = open + 1; ; index--) {
+    const to = scanToClose(code, from, 20000, true);
+    if (to < 0 || (index > 0 && code[to] !== ",")) return undefined;
+    if (index === 0) return [from, to];
+    from = to + 1;
+  }
+}
+
+// Every place that writes the selection for Claude, opened by the opt-in. One function writes that
+// text (`<ide_selection>…`), and each use of it has to be one of these:
+//   • in the function that writes a prompt, PROMPT(TEXT,FILES,SELECTION,…): up to 2.1.352 it writes the
+//     selection's text itself, since 2.1.354 through a function of its own. send() hands it the
+//     selection, which gets the opt-in; a prompt held until the first answer gets `void 0`
+//   • for a voice call (2.1.354+), which is told the selection ahead of the prompt that is spoken next:
+//     `let TEXT=SELECTION&&WRITE(…);…{op:"set_selection",…}`, in an effect, so a click on the chip counts
+// Any other use is a way to Claude the opt-in doesn't cover: undefined then, and nothing is patched.
+function gateSelectionText(code: string, gate: { close: number; blockEnd: number }): Edit[] | undefined {
+  const texts = [...code.matchAll(/`<ide_selection>/g)];
+  const writer = texts.length === 1 ? functionAround(code, texts[0].index!) : undefined;
+  const written = writer && code.slice(texts[0].index!, writer.end).match(/\$\{([\w$]+)\.selectedText\}/)?.[1];
+  if (!writer || !written) return undefined;
+
+  const edits: Edit[] = [];
+  const seen = new Map<string, string>(); // the functions followed so far, and their parameter
+  let sent = false;
+  // Whether every use of `fn`, which takes the selection as its parameter `name`, is a known one.
+  const covered = (fn: { name: string; params: number }, name: string): boolean => {
+    if (seen.has(fn.name)) return seen.get(fn.name) === name;
+    seen.set(fn.name, name);
+    let index = 0;
+    let param = listItem(code, fn.params, index);
+    while (param && code.slice(...param).split("=")[0] !== name) param = listItem(code, fn.params, ++index);
+    if (!param) return false; // it gets the selection from somewhere else
+    return [...code.matchAll(new RegExp(`(?<![\\w$.])${escRe(fn.name)}(?![\\w$])`, "g"))].every((m) => {
+      const at = m.index!;
+      const open = at + fn.name.length;
+      if (open === fn.params) return true; // its own declaration
+      const range = code[open] === "(" ? listItem(code, open, index) : undefined;
+      if (!range) return false;
+      const given = code.slice(...range);
+      if (given === "void 0") return true;
+      if (at > gate.close && at < gate.blockEnd) {
+        edits.push([range[0], 0, `${SELECTION_ON}?`], [range[1], 0, ":void 0"]);
+        return (sent = true);
+      }
+      const close = findClose(code, open);
+      const end = scanToClose(code, close + 1, 2000);
+      if (close > 0 && end > 0 && /let [\w$]+=[\w$]+&&$/.test(code.substring(at - 40, at)) &&
+          code[close + 1] === ";" && code.slice(close, end).includes('{op:"set_selection",')) {
+        edits.push([at, 0, `(${SELECTION_ON}?`], [close + 1, 0, ":void 0)"]);
+        return true;
+      }
+      const outer = functionAround(code, at);
+      return outer !== undefined && covered(outer, given);
+    });
+  };
+  return covered(writer, written) && sent ? edits : undefined;
+}
+
+function patchSelectionOptIn(code: string): { patched: string; count: number } {
+  // Locate every anchor before changing anything: gating the selection without the chip
+  // change would leave no way to attach a selection at all.
+  const field = code.match(/selection=([\w$]+)\(void 0\);dismissedSelection;/);
+  const gate = selectionGate(code);
+  const texts = gate && gateSelectionText(code, gate);
+  const dismiss = code.match(/dismissSelection\(\)\{([^}]*)\}/);
+  // function CHIP({currentSelection:S,onRemove:R}){let L=LABEL(S);return JSXS("span",{className:CSS.selectionChip,…
+  const chip = code.match(/function ([\w$]+)\(\{currentSelection:([\w$]+),onRemove:[\w$]+\}\)\{let [\w$]+=([\w$]+)\(\2\);return ([\w$]+)\("span",\{className:([\w$]+)\.selectionChip/);
   // The chip is rendered once, by the input footer: `SEL&&JSX(CHIP,{currentSelection:SEL,onRemove:FN})`.
   const render = chip && code.match(
     new RegExp(`([\\w$]+)&&([\\w$]+)\\(${escRe(chip[1])},\\{currentSelection:\\1,onRemove:([\\w$]+)\\}\\)`)
@@ -1170,13 +1247,14 @@ function patchSelectionOptIn(code: string): { patched: string; count: number } {
 
   const missing = [
     !field && "session selection field",
-    !send && "send() selection gate",
+    !gate && "send() selection gate",
+    gate && !texts && "every place that writes the selection for Claude",
     !dismiss && "dismissSelection()",
     !chip && "selection chip",
     chip && !render && "selection chip render",
     render && !footerSession && "footer session prop",
   ].filter(Boolean);
-  if (missing.length > 0 || !field || !send || !dismiss || !chip || !render || !footerSession) {
+  if (missing.length > 0 || !field || !gate || !texts || !dismiss || !chip || !render || !footerSession) {
     console.log(`  Could not find includeSelection toggle or selection chip (missing: ${missing.join(", ")})`);
     return { patched: code, count: 0 };
   }
@@ -1189,12 +1267,6 @@ function patchSelectionOptIn(code: string): { patched: string; count: number } {
   const icon = code.substring(chip.index!, chip.index! + 800)
     .match(/children:\[(?:[^\[\]]*?:)?[\w$]+\(([\w$]+),\{\}\),[\w$]+\("span",\{children:/)?.[1];
 
-  // The gate first: its position is in `code`, and the field (in the class before send()) moves it.
-  let patched = code.slice(0, send.index!) + `if(${send[1]}&&this.cceSelOn?.value===!0&&` + code.slice(send.index! + send[0].length);
-  patched = patched.replace(fieldRe, (_m, sig) => `selection=${sig}(void 0);cceSelOn=${sig}(!1);dismissedSelection;`);
-  patched = patched.replace(dismissRe, (_m, body) =>
-    `dismissSelection(){if(this.cceSelOn)this.cceSelOn.value=!1;else{${body}}}`);
-
   const label = `${labelFn}(${selVar})`;
   const offChip =
     `${jsxs}("button",{type:"button",className:${chipCss}.footerButton+" cce-sel-off",` +
@@ -1202,11 +1274,37 @@ function patchSelectionOptIn(code: string): { patched: string; count: number } {
     `onClick:()=>{if(${s}.cceSelOn)${s}.cceSelOn.value=!0},` +
     `children:[${icon ? `${jsx}(${icon},{}),` : ""}${jsx}("span",{children:${label}})]})`;
   const onChip = `${jsx}(${chipFn},{currentSelection:${selVar},onRemove:${onRemove}})`;
-  // Only a flag that is exactly on shows the attached chip — matches the send() gate.
-  patched = patched.replace(renderSrc, () => `${selVar}&&(${s}.cceSelOn?.value===!0?${onChip}:${offChip})`);
+
+  const edits: Edit[] = [
+    [field.index!, field[0].length, `selection=${field[1]}(void 0);cceSelOn=${field[1]}(!1);dismissedSelection;`],
+    [gate.rest, 0, `${SELECTION_ON}&&(`],
+    [gate.close, 0, ")"],
+    ...texts,
+    [dismiss.index!, dismiss[0].length, `dismissSelection(){if(this.cceSelOn)this.cceSelOn.value=!1;else{${dismiss[1]}}}`],
+    // Only a flag that is exactly on shows the attached chip — matches the send() gate.
+    [render.index!, renderSrc.length, `${selVar}&&(${s}.cceSelOn?.value===!0?${onChip}:${offChip})`],
+  ];
+  // The next message's selection, for its size (the notice that it may be too long) and, during a
+  // voice call, for whether a typed prompt can go to the call: only an attached one counts. Optional.
+  const next = [...code.matchAll(/(?<![\w$.])selectionForNextMessage\(\)\{/g)];
+  if (next.length === 1) edits.push([next[0].index! + next[0][0].length, 0, `if(!(${SELECTION_ON}))return;`]);
+  // A fork can take a message along (2.1.354+), which is sent in the new session, where the opt-in
+  // starts off: an attached selection goes along and stays attached there. Optional: without it the
+  // message goes without the selection.
+  const from = code.match(/(?<![\w$])selection:(?!this\.)([\w$]+)\.sendableSelection(?=[,}])/);
+  const to = code.match(/return await ([\w$]+)\.send\(([\w$]+)\.text,\2\.files,!0,\{kind:"human"\},\{inlinePastes:\2\.pastes,atPress:\{selection:\2\.selection,/);
+  if (from && to) {
+    edits.push(
+      [from.index! + "selection:".length, 0, `${from[1]}.cceSelOn?.value===!0?`],
+      [from.index! + from[0].length, 0, ":void 0"],
+      [to.index! + "return ".length, 0, `${to[2]}.selection&&${to[1]}.cceSelOn&&(${to[1]}.cceSelOn.value=!0),`],
+    );
+  } else if (code.includes("forkAndStay(")) {
+    console.log("  Forks: an attached selection doesn't go along with a fork's first message (its shape is new)");
+  }
 
   console.log(`  2.1.280+ selection chip (${chipFn}): current file/selection now opt-in per session, off by default`);
-  return { patched, count: 4 };
+  return { patched: applyEdits(code, edits), count: edits.length };
 }
 
 // ── Webview CSS patches: dimmed selection chip while not attached ──
