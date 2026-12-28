@@ -232,6 +232,8 @@ export interface SnapshotFrame {
   live: boolean;
   /** How many older messages were cut off. */
   truncatedBefore: number;
+  /** The message Claude Code suggests next, when there is one (see SuggestionFrame). */
+  suggestion?: string;
 }
 
 export interface MessageFrame {
@@ -254,6 +256,17 @@ export interface PendingFrame {
   project: string;
   session: string;
   pending: Pending[];
+}
+
+/**
+ * The message Claude Code suggests next, sent right after the turn it came with: VS Code shows it in the empty message
+ * box. Null once it is over (the session's next turn started, or its Claude process is gone).
+ */
+export interface SuggestionFrame {
+  t: "suggestion";
+  project: string;
+  session: string;
+  suggestion: string | null;
 }
 
 /**
@@ -283,6 +296,7 @@ export type ServerMsg =
   | MessageFrame
   | StreamFrame
   | PendingFrame
+  | SuggestionFrame
   | UsageFrame
   | Ack
   | ErrorFrame

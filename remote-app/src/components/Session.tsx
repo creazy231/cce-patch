@@ -192,6 +192,7 @@ export function Session() {
           running={turnOpen}
           ready={connected && store.canSend()}
           placeholder={isNew ? "What should Claude do?" : "Message Claude"}
+          suggestion={view.suggestion}
           onSend={send}
           onStop={() => void store.interrupt()}
         />

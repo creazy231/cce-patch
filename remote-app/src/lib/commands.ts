@@ -64,13 +64,15 @@ export function parseCommands(value: unknown): SlashCommand[] {
   });
 }
 
-export type ComposerKeyAction = "none" | "move" | "run" | "close" | "send";
+export type ComposerKeyAction = "none" | "move" | "run" | "close" | "send" | "fill";
 
 /**
  * What a key in the message field does, while the list may be open (`count` rows, `highlighted` one of them).
  * Hardware keyboards (`fine`: a precise pointer) get Enter to run the highlighted command, ↑ ↓ to move, and Enter
  * to send as today when nothing matches or the list is closed; a phone's Enter stays a newline. Escape closes an
- * open list. Nothing happens while text is being composed (an IME) or with Shift.
+ * open list. While the empty field shows a suggested message (`suggested`), Enter fills it in, on every keyboard.
+ * Nothing happens while text is being composed (an IME) or with Shift. On a phone, Shift doesn't count for a suggested
+ * message: the iPhone's keyboard has it on in an empty field, to capitalise the first letter, and says so with Enter.
  */
 export function composerKey(
   e: { key: string; shiftKey: boolean; isComposing: boolean },
@@ -78,6 +80,7 @@ export function composerKey(
   count: number,
   highlighted: number,
   fine: boolean,
+  suggested = false,
 ): { action: ComposerKeyAction; highlighted: number } {
   const none = { action: "none" as const, highlighted };
   if (e.isComposing) return none;
@@ -87,6 +90,7 @@ export function composerKey(
     const step = e.key === "ArrowDown" ? 1 : -1;
     return { action: "move", highlighted: (((highlighted + step) % count) + count) % count };
   }
+  if (e.key === "Enter" && suggested && !(e.shiftKey && fine)) return { action: "fill", highlighted };
   if (e.key === "Enter" && !e.shiftKey && fine) return open && count > 0 ? { action: "run", highlighted } : { action: "send", highlighted };
   return none;
 }

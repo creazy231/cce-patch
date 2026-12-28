@@ -961,7 +961,7 @@ class Hub extends EventEmitter {
   /**
    * A window's session event, to the phones subscribed to that session (held back for a phone whose
    * snapshot of it is still loading). `ev`: {t:"msg", message} | {t:"stream", event} |
-   * {t:"pending", pending}; anything else is dropped.
+   * {t:"pending", pending} | {t:"suggestion", suggestion: text or null}; anything else is dropped.
    * @param {Window} win @param {unknown} sessionId @param {unknown} ev
    */
   _sessionEvent(win, sessionId, ev) {
@@ -973,6 +973,7 @@ class Hub extends EventEmitter {
     if (ev.t === 'msg' && isRecord(ev.message)) frame = { t: 'msg', project: win.publicId, session: sessionId, message: ev.message };
     else if (ev.t === 'stream' && isRecord(ev.event)) frame = { t: 'stream', project: win.publicId, session: sessionId, event: ev.event };
     else if (ev.t === 'pending' && Array.isArray(ev.pending)) frame = { t: 'pending', project: win.publicId, session: sessionId, pending: ev.pending };
+    else if (ev.t === 'suggestion' && (ev.suggestion === null || typeof ev.suggestion === 'string')) frame = { t: 'suggestion', project: win.publicId, session: sessionId, suggestion: ev.suggestion };
     else return;
     let line;
     try {
@@ -1462,6 +1463,7 @@ class Hub extends EventEmitter {
         state: typeof snapshot.state === 'string' ? snapshot.state : 'idle',
         live: snapshot.live === true,
         truncatedBefore: Math.max(0, Math.floor(finite(snapshot.truncatedBefore))),
+        ...(typeof snapshot.suggestion === 'string' && { suggestion: snapshot.suggestion }),
       });
     } catch (error) {
       this._onSnapshotFailed(phone, key, pending, error);

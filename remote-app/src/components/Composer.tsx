@@ -1,7 +1,8 @@
 // The message field at the bottom of a session: text (16 px, so iOS doesn't zoom), up to four photos
 // (downscaled on the phone before sending), dictation (the microphone in the field), Send, and Stop while
 // Claude is working. Typing a slash and a name lists the window's slash commands above the field: a tap runs
-// one (it is sent like a message), and a command that takes arguments can be put in the field to finish.
+// one (it is sent like a message), and a command that takes arguments can be put in the field to finish. The message
+// Claude Code suggests next shows in the empty field, as in VS Code's message box: Enter fills it in, to send or edit.
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { composerKey, rankCommands, slashQuery } from "../lib/commands";
@@ -41,12 +42,14 @@ export interface ComposerProps {
   /** Messages can go out now (connected, and not held while a new session starts); typing always works. */
   ready: boolean;
   placeholder: string;
+  /** The message Claude Code suggests next; null when there is none. */
+  suggestion: string | null;
   /** False: the message was not taken, and the text stays in the field. */
   onSend: (text: string, images: ImageUpload[]) => boolean;
   onStop: () => void;
 }
 
-export function Composer({ project, draftKey, running, ready: canGo, placeholder, onSend, onStop }: ComposerProps) {
+export function Composer({ project, draftKey, running, ready: canGo, placeholder, suggestion, onSend, onStop }: ComposerProps) {
   const { store, state } = useApp();
   const [text, setText] = useState(() => store.draft(draftKey));
   const [photos, setPhotos] = useState<PhotoDraft[]>([]);
@@ -70,6 +73,8 @@ export function Composer({ project, draftKey, running, ready: canGo, placeholder
   const items = useMemo(() => (open && query !== null ? rankCommands(entry?.list ?? [], query) : []), [open, entry, query]);
   const highlighted = highlight.query === query ? Math.min(highlight.index, Math.max(items.length - 1, 0)) : 0;
   const fine = finePointer();
+  /** The suggestion while the field shows it: only an empty one does. */
+  const suggested = (text === "" && !listening && suggestion) || null;
   useEffect(() => {
     if (open) store.loadCommands(project);
   }, [open, project, store]);
@@ -245,11 +250,17 @@ export function Composer({ project, draftKey, running, ready: canGo, placeholder
           </div>
         )}
         <div class="composer-input">
+          {suggested && (
+            <div class="suggestion" aria-hidden="true">
+              {suggested}
+            </div>
+          )}
           <textarea
             ref={area}
+            class={suggested ? "suggesting" : undefined}
             rows={1}
             value={text}
-            placeholder={listening ? "Listening…" : placeholder}
+            placeholder={listening ? "Listening…" : (suggested ?? placeholder)}
             aria-label="Message"
             aria-autocomplete="list"
             aria-controls={open && items.length > 0 ? listId : undefined}
@@ -262,10 +273,11 @@ export function Composer({ project, draftKey, running, ready: canGo, placeholder
               change(event.currentTarget.value);
             }}
             onKeyDown={(event) => {
-              const key = composerKey(event, open, items.length, highlighted, fine);
+              const key = composerKey(event, open, items.length, highlighted, fine, suggested !== null);
               if (key.action === "none") return;
               event.preventDefault();
-              if (key.action === "move") setHighlight({ query, index: key.highlighted });
+              if (key.action === "fill") change(suggested ?? "");
+              else if (key.action === "move") setHighlight({ query, index: key.highlighted });
               else if (key.action === "close") setDismissed(true);
               else if (key.action === "send") send();
               else {

@@ -1405,9 +1405,13 @@
 
 .composer-input {
   position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
 }
 
-.composer textarea {
+.composer textarea,
+.suggestion {
+  grid-area: 1 / 1;
   display: block;
   width: 100%;
   min-height: 44px;
@@ -1424,6 +1428,35 @@
 
 .composer textarea::placeholder {
   color: var(--ink-3);
+}
+
+/* Claude Code's suggested next message: under the empty field, with its metrics, so a long one wraps and makes room (a
+   textarea doesn't grow with its placeholder, which holds the same text for a screen reader). */
+.composer .suggestion {
+  overflow: hidden;
+  color: var(--ink-3);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* A class of the field's own: WebKit can miss a placeholder's new style when only a sibling before the field changed. */
+.composer textarea.suggesting {
+  min-height: 100%;
+}
+
+.composer textarea.suggesting::placeholder {
+  color: transparent;
+}
+
+/* The key that fills it in: a character, so it stays with the last word. */
+.suggestion::after {
+  content: "↵";
+  margin-left: 8px;
+  padding: 1px 5px;
+  border-radius: 5px;
+  box-shadow: inset 0 0 0 1px var(--line-2);
+  font-size: 12px;
+  line-height: 1;
 }
 
 .photos {

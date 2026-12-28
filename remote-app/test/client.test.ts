@@ -548,23 +548,24 @@ describe("RemoteClient: subscriptions", () => {
   });
 
   describe("session frames only count for the session the client is subscribed to now", () => {
-    /** The four kinds of session frame the Mac sends for one session. */
+    /** Every kind of session frame the Mac sends for one session. */
     const framesOf = (project: string, session: string) => [
       { t: "snapshot", project, session, messages: [], pending: [], state: "idle", live: false, truncatedBefore: 0 },
       { t: "msg", project, session, message: { uuid: `m-${session}`, type: "assistant", content: [] } },
       { t: "stream", project, session, event: { type: "content_block_delta", index: 0, text: "hi" } },
       { t: "pending", project, session, pending: [] },
+      { t: "suggestion", project, session, suggestion: "run the tests" },
     ];
     /** What reached the listeners, as "event:project/session". */
     function listen(client: RemoteClient) {
       const got: string[] = [];
-      for (const event of ["snapshot", "msg", "stream", "pending"] as const) {
+      for (const event of ["snapshot", "msg", "stream", "pending", "suggestion"] as const) {
         client.on(event, (f) => got.push(`${event}:${f.project}/${f.session}`));
       }
       return got;
     }
     const all = (project: string, session: string) =>
-      ["snapshot", "msg", "stream", "pending"].map((event) => `${event}:${project}/${session}`);
+      ["snapshot", "msg", "stream", "pending", "suggestion"].map((event) => `${event}:${project}/${session}`);
 
     test("after switching from session A to B, late frames of A are dropped and those of B are delivered", () => {
       const { client } = setup();
@@ -661,7 +662,7 @@ describe("RemoteClient: subscriptions", () => {
   test("session frames that lack their parts are ignored; a snapshot without a pending list gets an empty one", () => {
     const { client } = setup();
     const got: unknown[] = [];
-    for (const event of ["snapshot", "msg", "stream", "pending"] as const) client.on(event, (f) => got.push(f));
+    for (const event of ["snapshot", "msg", "stream", "pending", "suggestion"] as const) client.on(event, (f) => got.push(f));
     client.connect();
     handshake();
     client.subscribe("p1", "s1");
@@ -671,6 +672,8 @@ describe("RemoteClient: subscriptions", () => {
     last().receive({ t: "msg", project: "p1", session: "s1", message: "text" });
     last().receive({ t: "stream", project: "p1", session: "s1" });
     last().receive({ t: "pending", project: "p1", session: "s1", pending: "nope" });
+    last().receive({ t: "suggestion", project: "p1", session: "s1" });
+    last().receive({ t: "suggestion", project: "p1", session: "s1", suggestion: { text: "run the tests" } });
     expect(got).toEqual([]);
     last().receive({ t: "snapshot", project: "p1", session: "s1", messages: [], state: "idle", live: false, truncatedBefore: 0 });
     expect(got).toEqual([{ t: "snapshot", project: "p1", session: "s1", messages: [], pending: [], state: "idle", live: false, truncatedBefore: 0 }]);

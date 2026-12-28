@@ -324,6 +324,38 @@ describe("sending", () => {
   });
 });
 
+describe("the message Claude Code suggests next", () => {
+  const suggest = (suggestion: string | null, session = SESSION) => fake.emit("suggestion", { t: "suggestion", project: PROJECT, session, suggestion });
+  const open = (suggestion?: string) =>
+    fake.emit("snapshot", { t: "snapshot", project: PROJECT, session: SESSION, messages: [said("m1", "first")], pending: [], state: "idle", live: true, truncatedBefore: 0, suggestion });
+
+  test("comes with the snapshot, and a snapshot without one (an older Mac's too) has none", () => {
+    expect(view().suggestion).toBeNull();
+    open("run the tests");
+    expect(view().suggestion).toBe("run the tests");
+    open();
+    expect(view().suggestion).toBeNull();
+    open({ text: "run the tests" } as unknown as string);
+    expect(view().suggestion).toBeNull();
+  });
+
+  test("arrives while the session is on screen, and is taken back; another session's leaves the view alone", () => {
+    suggest("run the tests");
+    expect(view().suggestion).toBe("run the tests");
+    suggest("commit this", "other");
+    suggest(null, "other");
+    expect(view().suggestion).toBe("run the tests");
+    suggest(null);
+    expect(view().suggestion).toBeNull();
+  });
+
+  test("is over as soon as a message goes out, before the Mac says so", () => {
+    suggest("run the tests");
+    void store.send("do something else", []);
+    expect(view().suggestion).toBeNull();
+  });
+});
+
 describe("answering", () => {
   beforeEach(() => {
     snapshot([said("m1", "first")], [prompt("a"), prompt("b"), prompt("c")]);

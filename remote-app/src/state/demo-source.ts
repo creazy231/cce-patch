@@ -45,6 +45,7 @@ interface SessionData {
   messages: PhoneMessage[];
   pending: Pending[];
   live: boolean;
+  suggestion?: string;
 }
 
 type Listener = (payload: never) => void;
@@ -81,6 +82,7 @@ export class DemoSource implements Source {
           messages: structuredClone(snapshot.messages),
           pending: structuredClone(snapshot.pending),
           live: snapshot.live,
+          suggestion: snapshot.suggestion,
         });
       }
     }
@@ -166,6 +168,7 @@ export class DemoSource implements Source {
         }
         const uuid = `demo-user-${++this.seq}`;
         const sessionId = id;
+        delete this.data.get(sessionId)?.suggestion; // it was for this message
         resolve({ t: "ack", id: `demo-${this.seq}`, ok: true, session: sessionId, uuid });
 
         const content: ContentBlock[] = [...images.map((): ContentBlock => ({ type: "image", omitted: true }))];
@@ -302,6 +305,7 @@ export class DemoSource implements Source {
       state: summary?.state ?? "idle",
       live: data?.live ?? false,
       truncatedBefore: 0,
+      suggestion: data?.suggestion,
     });
     if (session === STREAMING_SESSION && summary?.state === "running" && this.liveStream) this.stream(session, STREAMING_TEXT, null);
   }

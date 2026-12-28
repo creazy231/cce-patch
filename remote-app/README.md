@@ -95,6 +95,13 @@ Typing more of a name narrows the list.
 - **`/clear`, `/reset` and `/new`** start a new session in the same VS Code tab, and the phone follows it there.
 - **What it needs.** The list comes from the Mac, so it needs a Mac patched with this version. A Mac that wasn't says it can't list commands yet, and typing a command still works.
 
+## Suggested next message
+
+After Claude replies, Claude Code often suggests what you could say next. VS Code shows that in its empty message box, and the phone shows it in its empty message field, followed by a small ↵ key. Press Enter (the iPhone's **return** key) to put it in the field, change it if you like, then tap Send. Nothing is sent until you tap Send.
+
+- **Something else to say?** Just type. The suggestion makes way, and it's gone once a message goes out, from the phone or in VS Code.
+- **What it needs.** A Mac patched with this version, and suggestions turned on in VS Code (**Claude Code: Prompt Suggestions**, on by default). Claude Code doesn't suggest something after every reply.
+
 ## Dictation
 
 Tap the microphone in the message field and speak. Your words appear in the field as you talk; tap the microphone again to stop, edit if you like, then send. Nothing is sent until you tap Send. On the iPhone the words come from Apple's dictation, in the phone's language or the one chosen in Settings → Dictation. If iOS doesn't offer dictation to the home-screen app, the microphone opens the keyboard instead, and its own microphone key does the same job.
@@ -133,7 +140,7 @@ docker build -t cce-remote .          # the production image (nginx on port 80)
 docker run --rm -p 8080:80 -e CCE_REMOTE_TAILNET=tailnet-0000.ts.net cce-remote   # http://localhost:8080
 ```
 
-`?demo` runs the whole app on built-in, made-up data with no network: a pretend Mac with three windows and sessions in every state, including each kind of prompt. Useful deep links: `?demo&session=demo-session-invoices` (a permission prompt), `demo-session-datepicker` (questions), `demo-session-router` (a plan), `demo-session-exports` (a dialog), `demo-session-ratelimit` (running), `?demo&screen=pair`, `?demo&screen=settings`, and `&inset=59,34` to fake an iPhone's safe areas on a desktop browser.
+`?demo` runs the whole app on built-in, made-up data with no network: a pretend Mac with three windows and sessions in every state, including each kind of prompt. Useful deep links: `?demo&session=demo-session-invoices` (a permission prompt), `demo-session-datepicker` (questions), `demo-session-router` (a plan), `demo-session-exports` (a dialog), `demo-session-ratelimit` (running), `demo-session-auth` (a suggested next message), `?demo&screen=pair`, `?demo&screen=settings`, and `&inset=59,34` to fake an iPhone's safe areas on a desktop browser.
 
 For a local bridge, `http://localhost` and `http://127.0.0.1` addresses are accepted when entered by hand; everything else must be `https://`.
 

@@ -142,3 +142,23 @@ describe("DemoSource: usage", () => {
     source.close();
   });
 });
+
+describe("DemoSource: the message Claude Code suggests next", () => {
+  test("a finished session has one, until a message goes out", async () => {
+    const source = new DemoSource({ speed: 0, liveStream: false });
+    const seen: Array<string | undefined> = [];
+    source.on("snapshot", (frame) => seen.push(frame.suggestion));
+    const open = async () => {
+      source.unsubscribe();
+      source.subscribe("demo-acme-api", "demo-session-auth");
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    };
+    source.connect();
+    await open();
+    expect(seen).toEqual(["fix the missing header one"]);
+    await source.send("demo-acme-api", "demo-session-auth", "fix the missing header one");
+    await open();
+    expect(seen).toEqual(["fix the missing header one", undefined]);
+    source.close();
+  });
+});

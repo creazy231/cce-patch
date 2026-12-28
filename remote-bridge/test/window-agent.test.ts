@@ -77,6 +77,14 @@ const result = (session: string, uuid = `result-${session}`) => ({
   session_id: session,
   uuid,
 });
+/** The message Claude Code suggests next, right after a turn's result. */
+const promptSuggestion = (session: string, suggestion: unknown) => ({
+  type: "prompt_suggestion",
+  suggestion,
+  uuid: "ps-1",
+  session_id: session,
+  written_at: "2026-12-28T10:00:00.000Z",
+});
 const textDelta = (session: string, text: string) => ({
   type: "stream_event",
   uuid: `se-${text}`,
@@ -305,6 +313,79 @@ describe("mirroring", () => {
     sidebar.emit("c1", result("s1"));
     delete (sidebar.channels.get("c1") as any).atRest;
     expect(state()).toBe("idle");
+  });
+});
+
+// ---- the message Claude Code suggests next ----------------------------------------------------------
+
+describe("the suggested next message", () => {
+  const suggestionEvents = (events: Array<[string, any]>) => events.filter(([, ev]) => ev.t === "suggestion");
+
+  test("goes out as an event of its session and into that session's snapshot; the webview still gets it", async () => {
+    const { agent, sidebar, events } = windowWith();
+    sidebar.emit("c1", init("s1"));
+    sidebar.emit("c1", result("s1"));
+    const message = promptSuggestion("s1", "run the tests");
+    sidebar.emit("c1", message);
+    expect(suggestionEvents(events)).toEqual([["s1", { t: "suggestion", suggestion: "run the tests" }]]);
+    expect(sidebar.sent.at(-1).message).toBe(message);
+    expect((await agent.snapshot("s1")).suggestion).toBe("run the tests");
+    expect(await agent.snapshot("s2")).not.toHaveProperty("suggestion");
+  });
+
+  test("is over when the session's next turn starts: said once", async () => {
+    const { agent, sidebar, events } = windowWith();
+    sidebar.emit("c1", promptSuggestion("s1", "run the tests"));
+    events.length = 0;
+    sidebar.emit("c1", init("s1"));
+    expect(suggestionEvents(events)).toEqual([["s1", { t: "suggestion", suggestion: null }]]);
+    expect(await agent.snapshot("s1")).not.toHaveProperty("suggestion");
+    sidebar.emit("c1", result("s1"));
+    sidebar.emit("c1", init("s1")); // nothing left to take back
+    expect(suggestionEvents(events)).toHaveLength(1);
+  });
+
+  test("another session's turn leaves it", async () => {
+    const { agent, sidebar, tab } = windowWith();
+    sidebar.emit("c1", promptSuggestion("s1", "run the tests"));
+    tab.emit("c2", init("s2"));
+    expect((await agent.snapshot("s1")).suggestion).toBe("run the tests");
+  });
+
+  test("goes with the session's Claude process: a closed channel, and a tab that is gone", async () => {
+    const { agent, provider, sidebar, tab, events } = windowWith();
+    sidebar.emit("c1", promptSuggestion("s1", "run the tests"));
+    tab.emit("c2", promptSuggestion("s2", "commit this"));
+    events.length = 0;
+    sidebar.closeChannel("c1");
+    expect(suggestionEvents(events)).toEqual([["s1", { t: "suggestion", suggestion: null }]]);
+    expect(await agent.snapshot("s1")).not.toHaveProperty("suggestion");
+    provider.allComms.delete(tab);
+    expect(suggestionEvents(events).at(-1)).toEqual(["s2", { t: "suggestion", suggestion: null }]);
+    expect(await agent.snapshot("s2")).not.toHaveProperty("suggestion");
+  });
+
+  test("is neither kept nor sent while remote access is off, and one that was kept is let go", async () => {
+    const { agent, sidebar, events } = windowWith();
+    sidebar.emit("c1", promptSuggestion("s1", "run the tests"));
+    agent.setEnabled(false);
+    agent.setEnabled(true);
+    expect(await agent.snapshot("s1")).not.toHaveProperty("suggestion");
+    agent.setEnabled(false);
+    events.length = 0;
+    sidebar.emit("c1", promptSuggestion("s1", "commit this"));
+    expect(events).toEqual([]);
+    agent.setEnabled(true);
+    expect(await agent.snapshot("s1")).not.toHaveProperty("suggestion");
+  });
+
+  test("comes whole or not at all: a cut one would go out as the user's own words", async () => {
+    const { agent, sidebar, events } = windowWith();
+    for (const nothing of [undefined, null, 5, {}, "", " \n ", "x".repeat(AGENT_LIMITS.suggestion + 1)]) sidebar.emit("c1", promptSuggestion("s1", nothing));
+    expect(events).toEqual([]);
+    expect(await agent.snapshot("s1")).not.toHaveProperty("suggestion");
+    sidebar.emit("c1", promptSuggestion("s1", ` ${"x".repeat(AGENT_LIMITS.suggestion)}\n`));
+    expect((await agent.snapshot("s1")).suggestion).toBe("x".repeat(AGENT_LIMITS.suggestion));
   });
 });
 

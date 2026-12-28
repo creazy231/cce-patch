@@ -339,6 +339,9 @@ State it keeps (memory only):
   answers.
 - **Turn state per session**: `system/init` → running, `result` → idle, plus
   `channel.atRest`.
+- **Suggested next message per session** (added 2026-12-28): from `prompt_suggestion`,
+  which comes right after a turn's `result`. Dropped at the session's next
+  `system/init` and when its channel is gone. None is kept while remote access is off.
 
 Project (one per window):
 ```
@@ -365,7 +368,7 @@ Project (one per window):
   event is emitted only when the JSON changed.
 
 Actions:
-- `snapshot(sessionId)` → `{messages, pending, state, live, truncatedBefore}`:
+- `snapshot(sessionId)` → `{messages, pending, state, live, truncatedBefore, suggestion?}`:
   `comms.getSession(id)` (no purpose argument, so no telemetry) merged with the live
   buffer, mapped by `transcript.js`, the last 400 that fit 2 MiB kept. The transcript
   on disk has no `result` messages, so a live message the history lacks goes right
@@ -411,10 +414,11 @@ Actions:
 SDK message → phone message:
 `{uuid, type, ts, role?, content?, subtype?, isReplay?, isMeta?, parent?, result?}`.
 Drop `stream_event`, `system` except `compact_boundary`, `rate_limit_event`,
-`prompt_suggestion`, `user` messages that are `isMeta`, and anything without a
-`uuid` (except `result`). Trim: text blocks to 20 000 chars, `tool_result` content
-to 3 000 (flattened to text), `thinking` to 2 000, every string in `tool_use.input`
-to 4 000 (`Write`/`Edit` bodies), images → `{type:"image", omitted:true}`.
+`prompt_suggestion` (it goes out as a `suggestion` event instead), `user` messages that
+are `isMeta`, and anything without a `uuid` (except `result`). Trim: text blocks to
+20 000 chars, `tool_result` content to 3 000 (flattened to text), `thinking` to 2 000,
+every string in `tool_use.input` to 4 000 (`Write`/`Edit` bodies), images →
+`{type:"image", omitted:true}`.
 `result` → `{subtype, isError, durationMs, costUsd, numTurns}`. Subagent messages
 (`parent_tool_use_id` set) are kept with `parent` so the app can fold them.
 
@@ -517,10 +521,11 @@ Client → hub:
 Hub → client:
 ```
 {t:"projects", projects:[Project]}                 on welcome and on any change (300 ms debounce)
-{t:"snapshot", project, session, messages, pending, state, live, truncatedBefore}
+{t:"snapshot", project, session, messages, pending, state, live, truncatedBefore, suggestion?}
 {t:"msg", project, session, message}
 {t:"stream", project, session, event}
 {t:"pending", project, session, pending:[Pending]}  the full list whenever it changes
+{t:"suggestion", project, session, suggestion}      the message Claude Code suggests next, or null once it is over
 {t:"usage", state:"ok"|"none"|"unsupported", fiveHour?:{percent, resetsAt?}, week?:{percent, resetsAt?}, at?, account?}
                                                     after projects on welcome, after usage_refresh, and on any change
 {t:"ack", id, ok, error?, session?, status?, commands?}
@@ -590,6 +595,25 @@ Slash commands (added 2026-11-22, protocol version 1, backwards compatible; desi
   Mac can't list commands, and stops asking until the next welcome.
 - **Phone messages** (`send`) now carry `origin: {kind: "human"}`, as the webview marks what the user types. Claude Code
   runs a plugin's local commands only from such a message.
+
+Suggested next message (added 2026-12-28, protocol version 1, backwards compatible; issue #1). After a turn Claude Code
+may suggest what the user could say next (setting `claudeCode.promptSuggestions`, on by default). VS Code shows it in the
+empty message box, where Tab fills it in.
+- **The frames.** A phone that watches the session gets it as `suggestion`, one that opens it later in the `snapshot`
+  (the field is missing when there is none). `null` follows when the session's next turn starts, from wherever it was
+  sent, or its Claude process ends.
+- **Whole or not at all.** It is sent trimmed, and one of more than 1 000 characters is left out: a cut one would go out as
+  the user's own words. (Claude Code asks for a few words.)
+- **None comes late.** The CLI drops a suggestion that a new prompt overtakes (seen on 2.1.358), so the bridge doesn't check
+  which turn one belongs to.
+- **VS Code's pause.** While its Claude view is hidden, the host tells the CLI to pause suggestions
+  (`set_prompt_suggestions_paused`). 2.1.358's CLI acknowledges that and suggests all the same. The bridge leaves the pause
+  alone, so with a CLI that acts on it, sessions hidden in VS Code would have no suggestion on the phone either.
+- **In the app.** The empty field shows it in place of the placeholder, with a ↵ after it. Enter fills it in, on every
+  keyboard, and only Send sends it. It is gone at once when the phone sends anything. The iPhone's keyboard sends Enter
+  with `shiftKey: true` in an empty field (its automatic capitals have Shift on; seen on iOS 18.3), so Shift+Enter is a
+  line break only on a hardware keyboard.
+- **Older versions.** An old bridge sends none, and an old app ignores the frame.
 
 Only `bad_token`, `bad_origin` and `revoked` mean the phone itself was refused: the app
 stops and asks to pair again. Any other error (e.g. `unsupported_version` before the
@@ -723,8 +747,9 @@ Screens (stack navigation, iPhone first, fine on desktop):
    - dialog: "Claude Code needs an answer in VS Code" + Cancel.
    Composer: auto-growing textarea (font-size 16 px, so iOS doesn't zoom), photo
    attach (downscaled to a 1568 px long side, JPEG 0.85), Send; Stop while running
-   (sending stays possible and queues as in VS Code). Sending shows the message at
-   once as "sending…" and replaces it with the replayed one.
+   (sending stays possible and queues as in VS Code). While empty it shows the message
+   Claude Code suggests next, and Enter fills that in (see the protocol). Sending shows
+   the message at once as "sending…" and replaces it with the replayed one.
 3. **Pair** (first run and "Add Mac"): Scan QR (camera, `jsQR`), Paste link
    (clipboard on tap), or Enter address + code by hand. Shows the Tailscale hint when
    it can't connect ("Is Tailscale on on this phone?").

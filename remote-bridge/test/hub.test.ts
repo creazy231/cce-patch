@@ -1357,6 +1357,22 @@ describe("subscriptions", () => {
     await b.expectQuiet();
   });
 
+  test("a suggested next message comes with the snapshot and as it changes; null takes it back, and anything else is dropped", async () => {
+    const ctx = await startHub();
+    const w = fakeWindow(ctx.hub, { handlers: { snapshot: (args) => ({ ...snapshotOf(args.session), suggestion: args.session === "s1" ? "run the tests" : 5 }) } });
+    const { phone } = await pairedPhone(ctx);
+    phone.send({ t: "sub", project: ID, session: "s2" });
+    expect(await nextFrame(phone, "snapshot")).not.toHaveProperty("suggestion"); // no text: none
+    phone.send({ t: "sub", project: ID, session: "s1" });
+    expect((await nextFrame(phone, "snapshot")).suggestion).toBe("run the tests");
+    w.handle.sessionEvent("s1", { t: "suggestion", suggestion: null });
+    expect(await nextFrame(phone, "suggestion")).toEqual({ t: "suggestion", project: ID, session: "s1", suggestion: null });
+    for (const suggestion of [undefined, 5, ["run the tests"], { text: "run the tests" }]) w.handle.sessionEvent("s1", { t: "suggestion", suggestion });
+    w.handle.sessionEvent("s1", { t: "suggestion", suggestion: "commit this" });
+    expect(await nextFrame(phone, "suggestion")).toEqual({ t: "suggestion", project: ID, session: "s1", suggestion: "commit this" });
+    await phone.expectQuiet();
+  });
+
   test("events that arrive while the snapshot loads are sent after it, in order", async () => {
     const ctx = await startHub();
     const gate = deferred<Json>();

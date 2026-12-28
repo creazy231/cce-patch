@@ -36,6 +36,7 @@ import type {
   SlashCommand,
   SnapshotFrame,
   StreamFrame,
+  SuggestionFrame,
   UsageFrame,
   WelcomeFrame,
 } from "../lib/protocol";
@@ -75,6 +76,8 @@ export interface SessionView {
   loaded: boolean;
   messages: LocalMessage[];
   pending: Pending[];
+  /** The message Claude Code suggests next; null when there is none. */
+  suggestion: string | null;
   state: SessionState;
   live: boolean;
   truncatedBefore: number;
@@ -238,6 +241,7 @@ function newView(key: number, project: string, session: string | null): SessionV
     loaded: session === null,
     messages: [],
     pending: [],
+    suggestion: null,
     state: "idle",
     live: false,
     truncatedBefore: 0,
@@ -578,6 +582,7 @@ export class Store {
       source.on("msg", (frame) => this.onMessage(frame)),
       source.on("stream", (frame) => this.onStream(frame)),
       source.on("pending", (frame) => this.onPending(frame)),
+      source.on("suggestion", (frame) => this.onSuggestion(frame)),
       source.on("error", (frame) => this.onError(frame)),
     ];
     this.set({ conn: source.state, projects: source.projects });
@@ -834,6 +839,7 @@ export class Store {
         messages: [...frame.messages, ...locals.filter((m) => !known.has(m.uuid))],
         outgoing: Object.fromEntries(Object.entries(view.outgoing).filter(([uuid]) => !known.has(uuid))),
         pending: frame.pending,
+        suggestion: typeof frame.suggestion === "string" ? frame.suggestion : null,
         state: frame.state,
         live: frame.live,
         truncatedBefore: frame.truncatedBefore,
@@ -890,6 +896,11 @@ export class Store {
     const keepOpen = <T>(record: Record<string, T>) => Object.fromEntries(Object.entries(record).filter(([id]) => open.has(id)));
     this.set({ view: { ...view, pending: frame.pending, answering: keepOpen(view.answering), answerErrors: keepOpen(view.answerErrors) } });
     this.noteSeen();
+  }
+
+  private onSuggestion(frame: SuggestionFrame): void {
+    const view = this.viewFor(frame);
+    if (view) this.set({ view: { ...view, suggestion: frame.suggestion } });
   }
 
   private onError(frame: ErrorFrame): void {
@@ -951,6 +962,7 @@ export class Store {
       view: {
         ...view,
         messages: [...view.messages, message],
+        suggestion: null, // it was for this message
         outgoing: { ...view.outgoing, [local]: { text, images, status: "sending" } },
         ...(isNew ? { starting: { status: "sending" as const, known } } : {}),
       },

@@ -93,6 +93,21 @@ describe("composerKey: the message field's keys while the list may be open", () 
     expect(composerKey(key("Enter"), false, 3, 0, false)).toEqual({ action: "none", highlighted: 0 });
   });
 
+  test("Enter on a suggested message fills it in, on a phone and on a hardware keyboard", () => {
+    expect(composerKey(key("Enter"), false, 0, 0, false, true)).toEqual({ action: "fill", highlighted: 0 });
+    expect(composerKey(key("Enter"), false, 0, 0, true, true)).toEqual({ action: "fill", highlighted: 0 });
+  });
+
+  test("the iPhone's Enter in an empty field comes with Shift (its automatic capitals), and fills it in all the same", () => {
+    expect(composerKey(key("Enter", { shiftKey: true }), false, 0, 0, false, true)).toEqual({ action: "fill", highlighted: 0 });
+  });
+
+  test("a suggested message leaves a hardware keyboard's Shift+Enter, composition and every other key alone", () => {
+    expect(composerKey(key("Enter", { shiftKey: true }), false, 0, 0, true, true)).toEqual({ action: "none", highlighted: 0 });
+    for (const e of [key("Enter", { isComposing: true }), key("Tab"), key("a"), key("Backspace"), key("Escape")])
+      expect(composerKey(e, false, 0, 0, false, true)).toEqual({ action: "none", highlighted: 0 });
+  });
+
   test("Escape closes an open list, and does nothing otherwise", () => {
     expect(composerKey(key("Escape"), true, 3, 1, false)).toEqual({ action: "close", highlighted: 1 });
     expect(composerKey(key("Escape"), false, 3, 1, false)).toEqual({ action: "none", highlighted: 1 });

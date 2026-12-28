@@ -26,6 +26,7 @@
 // Events:
 //   'project' (project)        the window's project, whenever refreshProject() finds it changed
 //   'session' (sessionId, ev)  ev = {t:'msg', message} | {t:'stream', event} | {t:'pending', pending}
+//                              | {t:'suggestion', suggestion} (the message Claude Code suggests next; null: none any more)
 //   'attention' (ev)           the moments a notification is for, whether or not a phone is connected:
 //                              ev = {kind:'waiting', session, requestId, title, prompt:{kind, toolName, text}}
 //                                     (a prompt appeared: once per request id)
@@ -70,7 +71,8 @@ const { classifyPending, buildAnswer } = require('./answers.js');
 /**
  * @typedef {{ t: 'msg', message: import('./transcript.js').PhoneMessage }
  *   | { t: 'stream', event: import('./transcript.js').StreamEvent }
- *   | { t: 'pending', pending: Pending[] }} SessionEvent
+ *   | { t: 'pending', pending: Pending[] }
+ *   | { t: 'suggestion', suggestion: string | null }} SessionEvent
  */
 /**
  * A prompt the host is waiting on. `pending` is the full prompt (its input is answered back as it
@@ -133,6 +135,7 @@ const AGENT_LIMITS = Object.freeze({
   sessions: 200, // sessions in a project
   title: 200, // characters of a session title
   attentionText: 140, // characters of the text an attention event carries
+  suggestion: 1000, // characters of a suggested next message (Claude Code asks for a few words)
   announced: 1000, // request ids remembered as announced (the attention event `waiting`): a request the host delivers twice is news once
   text: 100_000, // characters of a message from the phone
   images: 4, // images in a message from the phone
@@ -646,6 +649,8 @@ class WindowAgent extends EventEmitter {
     this._tasks = new WeakMap();
     /** @type {Map<string, { isError: boolean, durationMs: number, text: string }>} sessions whose last turn ended before they were done: what their `done` says */
     this._owed = new Map();
+    /** @type {Map<string, string>} sessions whose last turn came with a suggested next message, until their next turn */
+    this._suggestions = new Map();
     /** @type {Set<string>} the last AGENT_LIMITS.announced request ids that an attention event announced, oldest first */
     this._announced = new Set();
     /** @type {Map<string, number>} sessions shown as "New session": when they were first shown */
@@ -934,6 +939,7 @@ class WindowAgent extends EventEmitter {
     }
     if (init) {
       this._turns.set(sessionId, true);
+      this._dropSuggestion(sessionId);
       this._changed();
     } else if (sdk.type === 'result') {
       this._turns.delete(sessionId);
@@ -947,12 +953,32 @@ class WindowAgent extends EventEmitter {
       this._settle(comms, channelId, sessionId);
     } else if (sdk.type === 'system' && sdk.subtype === 'session_title_changed') {
       this._changed();
+    } else if (sdk.type === 'prompt_suggestion') {
+      this._suggest(sessionId, sdk.suggestion);
     }
     if (!this._enabled) return; // remote access is off: nothing is mapped or kept
     const message = toPhoneMessage(sdk);
     if (!message) return;
     this._keep(sessionId, sdk);
     this._emitSession(sessionId, { t: 'msg', message });
+  }
+
+  /**
+   * The message Claude Code suggests next (`claudeCode.promptSuggestions`): it comes right after a turn's result, and
+   * VS Code shows it in the empty message box. Kept until the session's next turn, for a phone that opens the session
+   * later. Whole or not at all: a cut one would go out as the user's own words.
+   * @param {string} sessionId @param {unknown} value
+   */
+  _suggest(sessionId, value) {
+    const suggestion = isText(value) ? value.trim() : '';
+    if (!this._enabled || suggestion === '' || suggestion.length > AGENT_LIMITS.suggestion) return;
+    this._suggestions.set(sessionId, suggestion);
+    this._emitSession(sessionId, { t: 'suggestion', suggestion });
+  }
+
+  /** The session's next turn started, or its Claude process is gone: what was suggested is over. @param {string} sessionId */
+  _dropSuggestion(sessionId) {
+    if (this._suggestions.delete(sessionId)) this._emitSession(sessionId, { t: 'suggestion', suggestion: null });
   }
 
   /** @param {any} comms @param {Record<string, any>} message  `{type:'request', channelId, requestId, request}` */
@@ -1082,6 +1108,7 @@ class WindowAgent extends EventEmitter {
     if (sessionId) {
       this._turns.delete(sessionId);
       this._owed.delete(sessionId); // the process is gone: nothing more will end
+      this._dropSuggestion(sessionId);
     }
     this._channelInits.get(comms)?.delete(channelId);
     this._tasks.get(comms)?.delete(channelId);
@@ -1399,7 +1426,7 @@ class WindowAgent extends EventEmitter {
     return true;
   }
 
-  /** Drops what belongs to channels that are gone: prompts (the phone is told), turn and init records, taken channels. */
+  /** Drops what belongs to channels that are gone: prompts and suggestions (the phone is told), turn and init records, taken channels. */
   _sweep() {
     /** @type {Set<string>} */
     const affected = new Set();
@@ -1418,6 +1445,7 @@ class WindowAgent extends EventEmitter {
     }
     for (const sessionId of this._turns.keys()) if (!withChannel.has(sessionId)) this._turns.delete(sessionId);
     for (const sessionId of this._owed.keys()) if (!withChannel.has(sessionId)) this._owed.delete(sessionId);
+    for (const sessionId of this._suggestions.keys()) if (!withChannel.has(sessionId)) this._dropSuggestion(sessionId);
     for (const comms of this._commsList()) {
       for (const byChannel of [this._channelInits.get(comms), this._tasks.get(comms)]) {
         if (byChannel) for (const channelId of byChannel.keys()) if (this._channelAt(comms, channelId) === undefined) byChannel.delete(channelId);
@@ -1707,6 +1735,7 @@ class WindowAgent extends EventEmitter {
     if (!enabled) {
       this._live.clear();
       this._owed.clear();
+      this._suggestions.clear();
     } else this.replayAttention();
   }
 
@@ -1933,8 +1962,8 @@ class WindowAgent extends EventEmitter {
 
   /**
    * The transcript (`getSession(id)`, without a purpose, so without telemetry) merged with the live
-   * messages, and the session's prompts and state. A session without a transcript (a new one) has an
-   * empty history.
+   * messages, and the session's prompts, state and suggested next message (left out when there is none).
+   * A session without a transcript (a new one) has an empty history.
    * @param {string} sessionId
    */
   async snapshot(sessionId) {
@@ -1951,12 +1980,14 @@ class WindowAgent extends EventEmitter {
     }
     const { messages, truncatedBefore } = mergeHistory(history, this._liveMessages(sessionId));
     const context = this._context();
+    const suggestion = this._suggestions.get(sessionId);
     return {
       messages,
       pending: this._pendingFor(sessionId).map((entry) => entry.phone),
       state: isText(sessionId) ? this._state(sessionId, context) : 'idle',
       live: isText(sessionId) && context.channels.has(sessionId),
       truncatedBefore,
+      ...(suggestion !== undefined && { suggestion }),
     };
   }
 

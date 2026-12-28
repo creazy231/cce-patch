@@ -17,6 +17,7 @@ import type {
   ServerMsg,
   SnapshotFrame,
   StreamFrame,
+  SuggestionFrame,
   UsageFrame,
   WelcomeFrame,
 } from "./protocol";
@@ -88,11 +89,12 @@ export interface ClientEvents {
   state: ClientState;
   welcome: WelcomeFrame;
   projects: Project[];
-  // snapshot, msg, stream and pending: only for the session subscribed at that moment.
+  // snapshot, msg, stream, pending and suggestion: only for the session subscribed at that moment.
   snapshot: SnapshotFrame;
   msg: MessageFrame;
   stream: StreamFrame;
   pending: PendingFrame;
+  suggestion: SuggestionFrame;
   /** Claude Code's usage meter on the Mac: after the welcome, after usageRefresh(), and when it changes. */
   usage: UsageFrame;
   error: ErrorFrame;
@@ -513,6 +515,9 @@ export class RemoteClient {
         break;
       case "pending":
         if (this.isSubscribed(frame) && Array.isArray(frame.pending)) this.emit("pending", frame);
+        break;
+      case "suggestion":
+        if (this.isSubscribed(frame) && (frame.suggestion === null || typeof frame.suggestion === "string")) this.emit("suggestion", frame);
         break;
       case "usage": {
         const usage = parseUsageFrame(frame);

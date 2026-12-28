@@ -77,6 +77,8 @@ A **Connection** tab next to **Local** and **Cloud** (**Web** before Claude Code
 
 The Mac reads the list from what the extension already holds and never starts anything to get it.
 
+**Suggested next message.** What Claude Code suggests you say next (the grey text in VS Code's empty message box) shows in the phone's message field too. Enter on the phone's keyboard fills it in, and you tap Send.
+
 **Notifications.** With CCE Remote added to the iPhone's home screen and notifications turned on there, this Mac can send a push when a Claude Code session waits for you (a question, a permission prompt, a plan or a dialog) or finishes a turn; tapping one opens that session in the app. It needs remote access on, a VS Code window open and the Mac awake. Payloads are end-to-end encrypted (RFC 8291), so the push service (Apple's, or the phone's browser vendor's) sees only ciphertext and routing metadata, never session content. The app can limit pushes to when you are away from the Mac and can hide the details.
 
 The bridge behind it (in [`remote-bridge/`](remote-bridge/)) is copied into the extension and runs inside it, with no dependencies. To patch without it, add `--no-remote`.

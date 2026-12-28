@@ -55,6 +55,8 @@ interface DemoSession {
   summary: Omit<SessionSummary, "pendingCount">;
   messages: PhoneMessage[];
   pending: Pending[];
+  /** The message Claude Code suggests next. */
+  suggestion?: string;
 }
 
 const invoices = thread("inv");
@@ -250,7 +252,7 @@ const SESSIONS: DemoSession[] = [
       title: "Explain the auth middleware",
       lastModified: now - 3 * HOUR,
       state: "unread",
-      live: false,
+      live: true,
       gitBranch: "main",
     },
     messages: [
@@ -281,6 +283,7 @@ const SESSIONS: DemoSession[] = [
       auth.result(42 * SECOND, 0.06, 1),
     ],
     pending: [],
+    suggestion: "fix the missing header one",
   },
 
   {
@@ -498,5 +501,6 @@ export function demoSnapshot(sessionId: string): SnapshotFrame {
     state: demo?.summary.state ?? "idle",
     live: demo?.summary.live ?? false,
     truncatedBefore: 0,
+    suggestion: demo?.suggestion,
   };
 }
